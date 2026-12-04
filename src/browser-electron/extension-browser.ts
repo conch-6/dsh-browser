@@ -132,7 +132,18 @@ export class ExtensionBrowserViewHost implements ElectronBrowserViewHost {
     if (this.views.has(identity)) throw new Error('extension view already exists')
     const handle: ElectronViewHandle = { id: identity, supportsCdpJpeg: true, sendCommand: async (method, params) => {
       const lease = await this.ensureLease(view)
-      return await this.client.request({ kind: 'cdp', scope, view: identity, lease: lease.lease, method, params }) as Record<string, unknown>
+      try {
+        return await this.client.request({ kind: 'cdp', scope, view: identity, lease: lease.lease, method, params }) as Record<string, unknown>
+      } catch (error) {
+        // The phone-side service worker may have been restarted (mobile MV3 suspends idle workers),
+        // losing its lease table; reacquire a lease for the remembered tabId and retry once.
+        if (!/unknown lease/i.test(String(error)) || view.lease?.tabId == null) throw error
+        const tabId = view.lease.tabId
+        view.lease = undefined
+        view.pending = undefined
+        const reacquired = await this.acquire(view, { kind: 'attach', tabId })
+        return await this.client.request({ kind: 'cdp', scope, view: identity, lease: reacquired.lease, method, params }) as Record<string, unknown>
+      }
     } }
     const view: View = { handle, scope, invalid: false }
     this.views.set(identity, view)
