@@ -37,7 +37,7 @@ export function readSurfaceForRoute(): 'panel' | 'builtin' {
     const parsed = JSON.parse(fs.readFileSync(settingsPath(), 'utf8').replace(/^\uFEFF/u, '')) as { browser?: { surface?: unknown; channel?: unknown } }
     if (parsed.browser?.surface === 'builtin') return 'builtin'
     if (parsed.browser?.surface === 'panel') return 'panel'
-    return parsed.browser?.channel === 'chrome' || parsed.browser?.channel === 'edge' || parsed.browser?.channel === 'electron' ? 'builtin' : 'panel'
+    return parsed.browser?.channel === 'chrome' || parsed.browser?.channel === 'edge' || parsed.browser?.channel === 'electron' || parsed.browser?.channel === 'remote' ? 'builtin' : 'panel'
   } catch { return 'panel' }
 }
 

@@ -51,7 +51,7 @@ export function readToolSurface(): 'panel' | 'builtin' {
     const surface = parsed.browser?.surface
     if (surface === 'builtin' || surface === 'panel') return surface
     const channel = parsed.browser?.channel
-    if (channel === 'chrome' || channel === 'edge' || channel === 'electron') return 'builtin'
+    if (channel === 'chrome' || channel === 'edge' || channel === 'electron' || channel === 'remote') return 'builtin'
   } catch { }
   if (declared === 'panel') return 'panel'
   return 'panel'

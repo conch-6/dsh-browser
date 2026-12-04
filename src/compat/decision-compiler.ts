@@ -6,7 +6,7 @@ import { BROWSER_FEATURES, BROWSER_FEATURE_MAP, type BrowserFeature, type Policy
 import { COMPAT_SCHEMA, type CapabilityInventory, type CarrierCapabilityFact, type CompatibilityDecision, type EvidenceRef, type PolicySnapshot, type SupportStatus } from './contracts.ts'
 import { evidence } from './fact-utils.ts'
 
-const CARRIERS = ['sidebar', 'webPanel', 'chrome', 'edge', 'electron'] as const
+const CARRIERS = ['sidebar', 'webPanel', 'chrome', 'edge', 'electron', 'remote'] as const
 type RuntimeCarrier = typeof CARRIERS[number]
 const INTRINSIC_CAPABILITIES = new Set(['plugin-host', 'settings', 'diagnostics'])
 const RANK: Record<SupportStatus, number> = { unavailable: 0, unknown: 1, degraded: 2, available: 3 }

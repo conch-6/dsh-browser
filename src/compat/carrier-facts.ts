@@ -183,7 +183,25 @@ export function collectCarrierFacts(input: CarrierFactsInput): Carriers {
     chrome: systemFacts('chrome', input),
     edge: systemFacts('edge', input),
     electron: systemFacts('electron', input),
+    remote: remoteFacts(input),
   }
+}
+
+/** Facts for the remote carrier: a paired phone Edge extension over the server relay. */
+function remoteFacts(input: CarrierFactsInput): CarrierFacts {
+  const at = input.at
+  const facts: CarrierFacts = {}
+  // The remote carrier is explicitly opted in via channel:'remote'; when selected it is
+  // operator-enabled by definition. CDP reachability is proved live by the relay, so the
+  // automation capability is inferred (available) rather than claimed from a binary probe.
+  const status: SupportStatus = 'available'
+  const probeEvidence = [evidence('remote-facts', 'inferred', 'remote carrier drives a paired phone Edge extension through the server relay', at)]
+  put(facts, AUTOMATION_CAPABILITIES, fact(status, [], probeEvidence))
+  facts[VISIBLE_CAPABILITY] = fact('unknown', ['phone-viewport-not-probed'], probeEvidence)
+  const notManual = fact('unavailable', ['not-a-web-panel'], [evidence('remote-facts', 'verified', 'remote is an automation carrier, not the in-client manual panel', at)])
+  put(facts, MANUAL_CAPABILITIES, notManual)
+  put(facts, HOST_CAPABILITIES, fact('unavailable', ['not-a-desktop-sidebar-host'], probeEvidence))
+  return facts
 }
 
 /** Cache key input excludes evidence timestamps and prose details; semantically identical facts share it. */

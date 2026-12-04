@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { BROWSER_PROFILE_DIR } from '../../assets/browser-policy.mjs'
 import { dshHome } from '../host/paths.ts'
 
-export type BrowserChannel = 'bundled' | 'electron' | 'chrome' | 'edge' | 'auto' | 'sidebar'
+export type BrowserChannel = 'bundled' | 'electron' | 'chrome' | 'edge' | 'auto' | 'sidebar' | 'remote'
 
 export type KeyProtectionPreference = 'auto' | 'os-required' | 'file-key'
 
@@ -278,7 +278,7 @@ export const SETTINGS_WHEN_UNREADABLE: BrowserSettings = {
  * Exported so the log line and the error message can quote the same set the parser accepts: a
  * message that lists a value the code rejects (or omits one it takes) is worse than no message.
  */
-export const BROWSER_CHANNELS = ['chrome', 'edge', 'electron', 'auto', 'bundled', 'sidebar'] as const
+export const BROWSER_CHANNELS = ['chrome', 'edge', 'electron', 'auto', 'bundled', 'sidebar', 'remote'] as const
 
 /**
  * Coerce the headless mode, keeping `auto` when the value is not one of the known choices.

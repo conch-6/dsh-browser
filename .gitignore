@@ -10,3 +10,4 @@ p-live.json
 # generated build and dependency artifacts
 lib/
 node_modules
+*.tgz

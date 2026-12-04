@@ -282,7 +282,7 @@ function SettingsRoot() {
 
   return h("div", { style: styles.wrap, className: "dsh-bb-settings" }, [
     selector("browser.channel", settings.browser.channel === "bundled" || settings.browser.channel === "auto" ? "sidebar" : settings.browser.channel,
-      options("browser.", ["sidebar", "electron", "chrome", "edge"]),
+      options("browser.", ["sidebar", "electron", "chrome", "edge", "remote"]),
       channel => patch({ browser: { channel } })),
     h(Readiness, { key: "readiness-" + settings.browser.channel + "-" + settings.browser.systemProfile, channel: settings.browser.channel, experimental: advancedOpen }),
     h(CompatibilityReport, { key: "compatibility", onChooseCarrier: channel => patch({ browser: { channel } }), onPatch: patch }),

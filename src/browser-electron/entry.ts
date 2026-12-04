@@ -34,6 +34,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { DesktopBridgeViewHost } from './desktop-bridge-host.ts'
 import { SidebarOnlyHost } from './sidebar-only-host.ts'
 import { ExtensionBrowserViewHost, extensionInstallHelp } from './extension-browser.ts'
+import { RemoteBrowserClient } from '../../native-host/remote-client.mjs'
 import { PreferredBrowserViewHost } from './preferred-browser.ts'
 import { nativeRegistration, installExtension, registrationStatus, probeExtension } from './extension-setup.ts'
 import { registerCarrierTakeover } from '../browser/takeover-target.ts'
@@ -503,6 +504,15 @@ export function apply(ctx: Context & { browser: BrowserRuntime }, config: Config
   const channel = headlessDefaultCarrier
     ? detectBrowser('chrome') !== undefined ? 'chrome' : detectBrowser('edge') !== undefined ? 'edge' : 'chrome'
     : configuredChannel
+  if (channel === 'remote') {
+    // Explicit opt-in: drive the paired phone Edge extension through the
+    // server relay. No local browser is launched; existing channels are untouched.
+    ;(globalThis as unknown as Record<string, unknown>).__dshBrowserCarrier = 'remote-edge'
+    const client = new RemoteBrowserClient('edge')
+    adopt(new ExtensionBrowserViewHost('edge', client),
+      'will drive the paired phone Edge extension through the remote relay', choice)
+    return
+  }
   if (channel === 'electron') {
     const profileRoot = join(dshHome(), BROWSER_PROFILE_DIR)
     adoptLegacyProfileRoot(profileRoot)

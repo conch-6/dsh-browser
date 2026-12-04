@@ -10,7 +10,7 @@ export type RuntimePreferencesSchemaVersion = 'dsh.browser.runtime-preferences/v
 export type ExecutionSchemaVersion = 'dsh.browser.execution/v1'
 export type SupportStatus = 'available' | 'degraded' | 'unavailable' | 'unknown'
 export type EvidenceConfidence = 'verified' | 'probed' | 'inferred' | 'absent'
-export type CarrierName = 'sidebar' | 'webPanel' | 'chrome' | 'edge' | 'electron' | 'none'
+export type CarrierName = 'sidebar' | 'webPanel' | 'chrome' | 'edge' | 'electron' | 'remote' | 'none'
 
 export interface EvidenceRef {
   readonly source: string
@@ -50,6 +50,7 @@ export interface CapabilityInventory {
     readonly chrome: Record<string, CarrierCapabilityFact>
     readonly edge: Record<string, CarrierCapabilityFact>
     readonly electron: Record<string, CarrierCapabilityFact>
+    readonly remote: Record<string, CarrierCapabilityFact>
   }
   readonly protocols: {
     readonly browserBridge?: { readonly version?: number; readonly methods: readonly string[]; readonly errorCodes: readonly string[] }
