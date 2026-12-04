@@ -114,6 +114,9 @@
     var target = { tabId: tabId };
     if (operation.sessionId) target.sessionId = operation.sessionId;
     try {
+      if (operation.method === 'Page.captureScreenshot') {
+        return await captureScreenshotSafe(target, operation.params || {});
+      }
       var r = await chrome.debugger.sendCommand(target, operation.method, operation.params || {});
       return r || {};
     } catch (e) {
@@ -125,6 +128,36 @@
       }
       throw e;
     }
+  }
+
+  // 手机 Edge 的 captureScreenshot 对大输出区域会静默挂死（实测输出 >~500K 物理像素必挂，
+  // 且与 clip 位置/格式无关）。绕过：临时把视口缩到输出宽 ~450 的替身尺寸再截，截完必恢复。
+  var SHOT_MAX_W = 450;
+  async function captureScreenshotSafe(target, params) {
+    var p2 = {};
+    if (params.format) p2.format = params.format;
+    if (params.quality != null) p2.quality = params.quality;
+    p2.fromSurface = true;
+    var metrics = await chrome.debugger.sendCommand(target, 'Page.getLayoutMetrics', {});
+    var vp = (metrics && metrics.cssLayoutViewport) || {};
+    var cw = vp.clientWidth || 0, ch = vp.clientHeight || 0;
+    if (cw > 0 && ch > 0) {
+      var scale = Math.min(1, SHOT_MAX_W / cw);
+      var ow = Math.max(1, Math.round(cw * scale));
+      var oh = Math.max(1, Math.round(ch * scale));
+      try {
+        await chrome.debugger.sendCommand(target, 'Emulation.setDeviceMetricsOverride', { width: ow, height: oh, deviceScaleFactor: 1, mobile: true });
+        try {
+          return (await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', p2)) || {};
+        } finally {
+          try { await chrome.debugger.sendCommand(target, 'Emulation.clearDeviceMetricsOverride', {}); } catch (e) {}
+        }
+      } catch (e) {
+        // override 路径失败则退回原始请求（小页面本来就能直接截）
+        try { await chrome.debugger.sendCommand(target, 'Emulation.clearDeviceMetricsOverride', {}); } catch (e2) {}
+      }
+    }
+    return (await chrome.debugger.sendCommand(target, 'Page.captureScreenshot', p2)) || {};
   }
 
   async function handleOperation(operation) {
