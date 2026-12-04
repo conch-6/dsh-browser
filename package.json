@@ -21,8 +21,6 @@
     "src",
     "scripts",
     "tools/accept-desktop.mjs",
-    "tools/import-password-csv.mjs",
-    "tools/password-csv.mjs",
     "desktop-bridge",
     "dsh-host-patch",
     "!dsh-host-patch/sources",
@@ -39,12 +37,12 @@
   "type": "module",
   "packageManager": "pnpm@11.7.0",
   "exports": {
-    ".": "./src/index.ts",
-    "./browser": "./src/browser/runtime.ts",
-    "./browser-electron": "./src/browser-electron/entry.ts",
-    "./tool-browser": "./src/tool-browser/index.ts",
-    "./startpage": "./src/startpage.ts",
-    "./client": "./src/client/index.ts",
+    ".": "./lib/index.js",
+    "./browser": "./lib/browser/runtime.js",
+    "./browser-electron": "./lib/browser-electron/entry.js",
+    "./tool-browser": "./lib/tool-browser/index.js",
+    "./startpage": "./lib/startpage.js",
+    "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -73,12 +71,12 @@
     "katex": "0.16.25"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "workspace:^",
-    "@deepseek-ai/dsh-error": "workspace:^",
-    "@deepseek-ai/dsh-llm": "workspace:^",
-    "@deepseek-ai/dsh-system-prompt": "workspace:^",
-    "@deepseek-ai/dsh-tools": "workspace:^",
-    "@deepseek-ai/schemastery": "workspace:^"
+    "@deepseek-ai/cordis": ">=0.2.2-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-error": ">=0.2.2-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.3 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.3.0",
+    "@deepseek-ai/schemastery": ">=0.2.2-rc.3 <0.3.0"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-api-workspace-controller": "workspace:^",
