@@ -166,6 +166,7 @@
           throw new Error('截图被拒绝：' + String((e && e.message) || e));
         }
         shotProgress(sid, 'captured:len=' + (dataUrl ? dataUrl.length : 0));
+        if (operation.lightReturn) return { len: dataUrl ? dataUrl.length : 0, head: (dataUrl||'').slice(0, 40) };
         return { dataUrl: dataUrl };
       }
       case 'ping':     return { ok: true };
