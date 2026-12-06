@@ -236,6 +236,18 @@
     }
   }
 
+  // 单飞锁：SW 启动自动重连和 keepalive 心跳可能同时调 connect()，
+  // 各自 disconnect() 会互相掐断刚建立的连接，造成"连上→秒断"死循环。
+  var connecting = null;
+  function connectOnce(server, code) {
+    if (connecting) return connecting;
+    connecting = connect(server, code).then(
+      function (r) { connecting = null; return r; },
+      function (e) { connecting = null; throw e; }
+    );
+    return connecting;
+  }
+
   async function connect(server, code) {
     disconnect();
     state.server = server;
@@ -349,7 +361,7 @@
           if (!state.connected) {
             var kc = await cfg();
             if (kc.server && kc.code) {
-              try { await connect(kc.server, kc.code); } catch (e) { log('心跳重连失败', String(e)); }
+              try { await connectOnce(kc.server, kc.code); } catch (e) { log('心跳重连失败', String(e)); }
             }
           }
           sendResponse({ ok: true, connected: state.connected });
@@ -366,7 +378,9 @@
   (async function () {
     var c = await cfg();
     if (c.server && c.code) {
-      try { await connect(c.server, c.code); } catch (e) { log('自动重连失败', String(e)); }
+      if (!state.connected && !connecting) {
+        try { await connectOnce(c.server, c.code); } catch (e) { log('自动重连失败', String(e)); }
+      }
     }
   })();
 
