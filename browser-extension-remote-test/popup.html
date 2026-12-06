@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>DSH 本地测试</title>
+  <title>DSH 远程连接</title>
   <style>
     :root { color-scheme: light; }
     * { box-sizing: border-box; }
@@ -33,16 +33,6 @@
     }
     .badge.ok { background: #e6f7ec; color: #157a3c; border-color: #bfe8cd; }
     .badge.bad { background: #fdeaea; color: #b3261e; border-color: #f3c7c4; }
-    .badge.path { background: #e8f0fe; color: #1a56c4; border-color: #c9dcff; }
-    .mono {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-      font-size: 13px; line-height: 1.55;
-      background: #f6f8fb; border: 1px solid #e2e8f0; border-radius: 10px;
-      padding: 10px; margin: 0;
-      white-space: pre-wrap; word-break: break-all; overflow-wrap: anywhere;
-      max-height: 42vh; overflow: auto;
-    }
-    .small { font-size: 13px; }
     .hint { font-size: 13px; color: #667085; margin: 0 0 6px; }
     .btn-row { display: flex; gap: 10px; margin: 14px 0 4px; }
     button {
@@ -55,14 +45,12 @@
     button.primary { background: #2f6fed; color: #fff; border-color: #2f6fed; }
     .btn-row button { flex: 1; }
     button.wide { width: 100%; margin-top: 10px; }
-    input, select {
+    input {
       width: 100%; min-height: 46px; font-size: 16px;
       border: 1px solid #d0d7e2; border-radius: 10px;
       padding: 8px 10px; background: #fff; color: #1b1f24;
       margin-bottom: 8px;
     }
-    .form-row { display: flex; gap: 8px; }
-    .form-row input, .form-row select { flex: 1; min-width: 0; }
     .toast {
       display: none; position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
       background: #1b1f24; color: #fff; font-size: 14px;
@@ -75,11 +63,11 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>DSH 本地测试扩展</h1>
-    <div class="sub">①看 debugger 能否用　②看文本化能否复刻　③连服务器远程模式</div>
+    <h1>DSH 远程连接</h1>
+    <div class="sub">连上服务器后，AI 即可在手机浏览器里打开网页、读文本、点元素</div>
   </header>
 
-  <div class="sec-title">⓪ 远程连接 <span id="remoteBadge" class="badge">未连接</span></div>
+  <div class="sec-title">远程连接 <span id="remoteBadge" class="badge">未连接</span></div>
   <p class="hint">服务器地址：走 80 端口用 113.44.255.126，或 8899；配对码与服务器一致。</p>
   <input id="remoteServer" type="text" placeholder="服务器地址，如 http://113.44.255.126">
   <input id="remoteCode" type="text" placeholder="配对码（16 位十六进制）">
@@ -88,45 +76,15 @@
     <button id="btnRemoteDisconnect">断开</button>
   </div>
 
-  <div class="sec-title">① 能力探测 <span id="envBadge" class="badge">检测中…</span></div>
-  <pre id="envSteps" class="mono small">正在检测，请稍候…</pre>
+  <div class="sec-title">备用截图</div>
+  <p class="hint">截取当前网页可见区域，保存 PNG 到下载目录。日常用不到，需要看原图时备用。</p>
+  <button id="btnShot" class="wide">截取当前页面</button>
 
-  <div class="btn-row">
-    <button id="btnRefresh" class="primary">重新采集</button>
-    <button id="btnCopy">复制全部结果</button>
-  </div>
-
-  <div class="sec-title">② 页面信息 <span id="pathBadge" class="badge path">—</span></div>
-  <pre id="meta" class="mono small">—</pre>
-
-  <div class="sec-title">③ 可交互元素 <span id="countBadge" class="badge">0 个</span></div>
-  <p class="hint">格式：[序号] 角色: 名字 {selector} 状态 (x,y)</p>
-  <pre id="elements" class="mono">—</pre>
-
-  <div class="sec-title">④ 正文文本</div>
-  <pre id="bodyText" class="mono">—</pre>
-
-  <div class="sec-title">⑤ 交互验证（只看文本来操作网页）</div>
-  <p class="hint">目标可填：元素序号（如 3）、selector（如 #submit）、或 text:登录</p>
-  <div class="form-row">
-    <input id="opTarget" type="text" placeholder="目标：序号 / selector / text:文字">
-  </div>
-  <div class="form-row">
-    <select id="opAction">
-      <option value="click">点击（click）</option>
-      <option value="fill">填写（fill）</option>
-    </select>
-    <input id="opValue" type="text" placeholder="填写内容（点击时可留空）">
-  </div>
-  <button id="btnOperate" class="primary wide">执行操作</button>
-  <pre id="opResult" class="mono small" style="margin-top:10px">—</pre>
-
-  <footer>执行操作后会自动重新采集，对照上方文本即可确认操作是否生效</footer>
+  <footer>连接状态由后台保持，关掉本窗口不影响使用</footer>
 </div>
 
 <div id="toast" class="toast"></div>
 
-<script src="collector.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>
