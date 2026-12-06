@@ -70,24 +70,25 @@
     await refreshRemoteStatus();
   }
 
-  // ---------- 备用截图 ----------
+  // ---------- 备用截图：截当前页并发给服务器（给 AI 看） ----------
   async function takeShot() {
     const btn = $('btnShot');
     btn.disabled = true;
-    btn.textContent = '截图中…';
+    btn.textContent = '截取中…';
     try {
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
       const tab = tabs && tabs[0];
       if (!tab || tab.id == null) throw new Error('找不到活动标签页');
       const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-      const name = 'viewport-shot-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.png';
-      await chrome.downloads.download({ url: dataUrl, filename: name, saveAs: false });
-      toast('已保存：' + name);
+      btn.textContent = '发送中…';
+      const res = await sendMsg({ type: 'remoteShot', dataUrl: dataUrl });
+      if (!res || !res.ok) throw new Error((res && res.error) || '发送失败');
+      toast('已发给服务器：' + (res.path || ''));
     } catch (e) {
       toast('截图失败：' + String((e && e.message) || e));
     } finally {
       btn.disabled = false;
-      btn.textContent = '截取当前页面';
+      btn.textContent = '截取当前页面并传给服务器';
     }
   }
 

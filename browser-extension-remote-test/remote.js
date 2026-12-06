@@ -127,6 +127,32 @@
     }
   }
 
+  // 截可见区域（不走 CDP，避开手机 Edge captureScreenshot 挂死 bug）。
+  // 优先截指定 tab；没有就截当前活动窗口的活动 tab。返回 dataUrl。
+  async function shotTab(tabId) {
+    var tab;
+    if (tabId != null) {
+      tab = await chrome.tabs.get(tabId);
+    } else {
+      var tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (!tabs || !tabs[0]) tabs = await chrome.tabs.query({ active: true });
+      tab = tabs && tabs[0];
+    }
+    if (!tab || tab.id == null) throw new Error('找不到可截的标签页');
+    // captureVisibleTab 只截"窗口里可见的那个 tab"，确保目标 tab 处于激活
+    if (!tab.active) {
+      await chrome.tabs.update(tab.id, { active: true });
+      // 给渲染留一点时间
+      await new Promise(function (r) { setTimeout(r, 300); });
+    }
+    try {
+      return await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    } catch (e) {
+      // 某些页面（chrome:// 等）不让截
+      throw new Error('截图被拒绝：' + String((e && e.message) || e));
+    }
+  }
+
   async function handleOperation(operation) {
     if (!operation || typeof operation.kind !== 'string') throw new Error('bad operation');
     switch (operation.kind) {
@@ -136,6 +162,10 @@
       case 'detach':   return await detachLease(operation.lease);
       case 'close':    return await closeTab(operation.tabId);
       case 'cdp':      return await cdp(operation);
+      case 'shot': {
+        var dataUrl = await shotTab(operation.tabId);
+        return { dataUrl: dataUrl };
+      }
       case 'ping':     return { ok: true };
       default:         throw new Error('unsupported operation: ' + operation.kind);
     }
@@ -158,6 +188,24 @@
     if (state.ws && state.ws.readyState === 1) {
       state.ws.send(JSON.stringify(obj));
     }
+  }
+
+  // ---------- 备用截图上传 ----------
+  var shotWaiters = {};   // sid -> {resolve, reject, timer}
+  function sendShot(dataUrl) {
+    return new Promise(function (resolve, reject) {
+      if (!state.connected || !state.ws) { reject(new Error('未连接服务器')); return; }
+      var sid = 'shot-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+      shotWaiters[sid] = {
+        resolve: resolve, reject: reject,
+        timer: setTimeout(function () {
+          delete shotWaiters[sid];
+          reject(new Error('服务器没回话（超时）'));
+        }, 15000)
+      };
+      // PNG 视口截图一般 <2MB，整包走一条 JSON 消息
+      send({ t: 'shot', sid: sid, data: dataUrl });
+    });
   }
 
   async function onRequest(msg) {
@@ -215,6 +263,14 @@
           reject(new Error(msg.error || '配对码错误'));
         } else if (msg.t === 'req') {
           onRequest(msg);
+        } else if (msg.t === 'shot-res') {
+          var w = shotWaiters[msg.sid];
+          if (w) {
+            clearTimeout(w.timer);
+            delete shotWaiters[msg.sid];
+            if (msg.ok) w.resolve(msg.path);
+            else w.reject(new Error(msg.error || '服务器保存失败'));
+          }
         } else if (msg.t === 'ping') {
           send({ t: 'pong' });
         }
@@ -272,6 +328,11 @@
           var c = await cfg();
           var s = status();
           sendResponse({ ok: true, connected: s.connected, server: s.server || c.server, codeSet: !!(s.codeSet || c.code) });
+          return;
+        }
+        if (msg.type === 'remoteShot') {
+          var path = await sendShot(msg.dataUrl);
+          sendResponse({ ok: true, path: path });
           return;
         }
         if (msg.type === 'remoteKeepalive') {

@@ -2,10 +2,10 @@
   "manifest_version": 3,
   "name": "DSH 本地测试扩展",
   "short_name": "DSH本地测试",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "纯本地测试：验证手机 Edge Canary 能否加载 MV3 扩展并使用 chrome.debugger，以及网页文本化能力的复刻。不连接任何服务器。",
   "minimum_chrome_version": "125",
-  "permissions": ["debugger", "tabs", "storage", "scripting", "activeTab", "alarms", "downloads"],
+  "permissions": ["debugger", "tabs", "storage", "scripting", "activeTab", "alarms"],
   "host_permissions": [
     "<all_urls>",
     "file:///*"
