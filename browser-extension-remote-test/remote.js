@@ -166,8 +166,27 @@
           throw new Error('截图被拒绝：' + String((e && e.message) || e));
         }
         shotProgress(sid, 'captured:len=' + (dataUrl ? dataUrl.length : 0));
+        // 移动 Edge 的 SW 对 WS 大 payload 会静默丢弃（实测 >~150KB 即丢），
+        // 改为分块发送：begin/chunk*/end，中继拼好后落盘并回 shot-res。
         if (operation.lightReturn) return { len: dataUrl ? dataUrl.length : 0, head: (dataUrl||'').slice(0, 40) };
-        return { dataUrl: dataUrl };
+        var CHUNK = 48 * 1024;
+        var total = Math.ceil(dataUrl.length / CHUNK);
+        send({ t: 'shot-begin', sid: sid, total: total, size: dataUrl.length });
+        for (var ci = 0; ci < total; ci++) {
+          send({ t: 'shot-chunk', sid: sid, i: ci, data: dataUrl.slice(ci * CHUNK, (ci + 1) * CHUNK) });
+        }
+        send({ t: 'shot-end', sid: sid });
+        // 等中继落盘回执（复用 sendShot 的 waiter 表）
+        return await new Promise(function (resolve, reject) {
+          shotWaiters[sid] = {
+            resolve: function (p) { resolve({ ok: true, path: p, chunks: total }); },
+            reject: reject,
+            timer: setTimeout(function () {
+              delete shotWaiters[sid];
+              reject(new Error('分块上传后服务器没回话（超时）'));
+            }, 15000)
+          };
+        });
       }
       case 'ping':     return { ok: true };
       default:         throw new Error('unsupported operation: ' + operation.kind);
