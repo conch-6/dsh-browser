@@ -127,32 +127,6 @@
     }
   }
 
-  // 截可见区域（不走 CDP，避开手机 Edge captureScreenshot 挂死 bug）。
-  // 优先截指定 tab；没有就截当前活动窗口的活动 tab。返回 dataUrl。
-  async function shotTab(tabId) {
-    var tab;
-    if (tabId != null) {
-      tab = await chrome.tabs.get(tabId);
-    } else {
-      var tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      if (!tabs || !tabs[0]) tabs = await chrome.tabs.query({ active: true });
-      tab = tabs && tabs[0];
-    }
-    if (!tab || tab.id == null) throw new Error('找不到可截的标签页');
-    // captureVisibleTab 只截"窗口里可见的那个 tab"，确保目标 tab 处于激活
-    if (!tab.active) {
-      await chrome.tabs.update(tab.id, { active: true });
-      // 给渲染留一点时间
-      await new Promise(function (r) { setTimeout(r, 300); });
-    }
-    try {
-      return await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-    } catch (e) {
-      // 某些页面（chrome:// 等）不让截
-      throw new Error('截图被拒绝：' + String((e && e.message) || e));
-    }
-  }
-
   async function handleOperation(operation) {
     if (!operation || typeof operation.kind !== 'string') throw new Error('bad operation');
     switch (operation.kind) {
@@ -163,7 +137,35 @@
       case 'close':    return await closeTab(operation.tabId);
       case 'cdp':      return await cdp(operation);
       case 'shot': {
-        var dataUrl = await shotTab(operation.tabId);
+        var sid = 'diag-' + Date.now().toString(36);
+        shotProgress(sid, 'start:tabId=' + operation.tabId);
+        var tab;
+        if (operation.tabId != null) {
+          shotProgress(sid, 'get');
+          tab = await chrome.tabs.get(operation.tabId);
+        } else {
+          shotProgress(sid, 'query');
+          var tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          if (!tabs || !tabs[0]) tabs = await chrome.tabs.query({ active: true });
+          tab = tabs && tabs[0];
+        }
+        if (!tab || tab.id == null) throw new Error('找不到可截的标签页');
+        // captureVisibleTab 只截"窗口里可见的那个 tab"，确保目标 tab 处于激活
+        if (!tab.active) {
+          shotProgress(sid, 'activate');
+          await chrome.tabs.update(tab.id, { active: true });
+          // 给渲染留一点时间
+          await new Promise(function (r) { setTimeout(r, 300); });
+        }
+        shotProgress(sid, 'capture:tab=' + tab.id + ':win=' + tab.windowId);
+        var dataUrl;
+        try {
+          dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+        } catch (e) {
+          shotProgress(sid, 'capture-error:' + String(e));
+          throw new Error('截图被拒绝：' + String((e && e.message) || e));
+        }
+        shotProgress(sid, 'captured:len=' + (dataUrl ? dataUrl.length : 0));
         return { dataUrl: dataUrl };
       }
       case 'ping':     return { ok: true };
@@ -192,6 +194,13 @@
 
   // ---------- 备用截图上传 ----------
   var shotWaiters = {};   // sid -> {resolve, reject, timer}
+  // 截可见区域（不走 CDP，避开手机 Edge captureScreenshot 挂死 bug）。
+  // 优先截指定 tab；没有就截当前活动窗口的活动 tab。返回 dataUrl。
+  // 进度以 {t:'shot-progress', sid, step} 上报，服务器日志能看到卡在哪一步。
+  function shotProgress(sid, step) {
+    try { send({ t: 'shot-progress', sid: sid, step: step }); } catch (e) {}
+  }
+
   function sendShot(dataUrl) {
     return new Promise(function (resolve, reject) {
       if (!state.connected || !state.ws) { reject(new Error('未连接服务器')); return; }
