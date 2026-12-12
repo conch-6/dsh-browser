@@ -1,12 +1,14 @@
 import { extensionPageUrl, BROWSER_PROFILE_DIR } from '../../assets/browser-policy.mjs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { access } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import type { NativeBrowserClient, ExtensionConnectionStatus } from '../../native-host/client.mjs'
 import { readTabHandle, resolveSessionHandle, resolveTabHandle, sessionWireId, tabWireId, type BrowserTabWireId } from '../browser/handles.ts'
 import type { BrowserSessionId, CarrierPage } from '../browser/types.ts'
 import type { ElectronBrowserViewHost, ElectronViewHandle } from './provider.ts'
+import { CDP_PAGE_CAPTURE_SCREENSHOT } from './provider-types.ts'
 import { dshHome } from '../host/paths.ts'
+import { fitPng } from './png-scale.ts'
 
 interface Lease { lease: string; tabId: number }
 interface View {
@@ -131,6 +133,13 @@ export class ExtensionBrowserViewHost implements ElectronBrowserViewHost {
     const scope = sessionWireId(readTabHandle(identity))
     if (this.views.has(identity)) throw new Error('extension view already exists')
     const handle: ElectronViewHandle = { id: identity, supportsCdpJpeg: true, sendCommand: async (method, params) => {
+      // `Page.captureScreenshot` hangs on mobile Edge instead of failing, so a region or full-page
+      // capture — the two shapes `capture()` cannot serve, because the phone grabs only the visible
+      // tab — would burn the whole 30s operation timeout and report a timeout as if the phone were
+      // slow. Answer with what is actually wrong, immediately.
+      if (method === CDP_PAGE_CAPTURE_SCREENSHOT) {
+        throw new Error('remote carrier cannot capture a region or a full page; the phone captures the visible tab only')
+      }
       const lease = await this.ensureLease(view)
       try {
         return await this.client.request({ kind: 'cdp', scope, view: identity, lease: lease.lease, method, params }) as Record<string, unknown>
@@ -144,6 +153,32 @@ export class ExtensionBrowserViewHost implements ElectronBrowserViewHost {
         const reacquired = await this.acquire(view, { kind: 'attach', tabId })
         return await this.client.request({ kind: 'cdp', scope, view: identity, lease: reacquired.lease, method, params }) as Record<string, unknown>
       }
+    }, capture: async options => {
+      // Mobile Edge hangs on CDP `Page.captureScreenshot`, so this carrier takes the phone's own
+      // visible-tab capture instead: the extension activates the tab, grabs it with
+      // `captureVisibleTab`, and uploads the PNG to the relay in chunks (a large WS payload is
+      // silently dropped on mobile). The relay answers with the file it wrote; the plugin host
+      // runs on that same machine, so it reads the bytes back and hands them to the provider.
+      const lease = await this.ensureLease(view)
+      const answer = await this.client.request({
+        kind: 'shot',
+        scope,
+        view: identity,
+        tabId: lease.tabId,
+        lightReturn: false,
+      }) as { readonly ok?: unknown; readonly path?: unknown }
+      const path = typeof answer?.path === 'string' ? answer.path : ''
+      if (answer?.ok !== true || path === '') throw new Error('remote carrier returned no screenshot file')
+      const bytes = await readFile(path)
+      if (bytes.byteLength === 0) throw new Error('remote carrier wrote an empty screenshot')
+      // The phone captures the whole browser window (toolbars included), so the image is taller
+      // than the tool's 960-pixel ceiling on a tall phone screen and the attachment service would
+      // reject it. Scale it here — this carrier has no runtime that could do it — and report no
+      // width/height: the provider compares a reported size against the page's layout viewport,
+      // and a window capture never matches that shape, which would send it back to the CDP path
+      // that hangs on mobile Edge.
+      const fitted = fitPng(bytes, options?.maxWidth ?? 1280, options?.maxHeight ?? 960)
+      return { base64: fitted.toString('base64'), mime: 'image/png' }
     } }
     const view: View = { handle, scope, invalid: false }
     this.views.set(identity, view)
@@ -246,3 +281,4 @@ export class ExtensionBrowserViewHost implements ElectronBrowserViewHost {
     })).finally(() => { this.client.dispose() })
   }
 }
+
