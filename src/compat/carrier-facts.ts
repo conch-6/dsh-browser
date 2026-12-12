@@ -24,6 +24,8 @@ export interface CarrierFactsInput {
   readonly protocolEvidence?: readonly EvidenceRef[]
   readonly webPanel?: { readonly present?: boolean; readonly detail?: string }
   readonly system?: Partial<Record<'chrome' | 'edge' | 'electron', BinaryCarrierInput>>
+  /** The resolved browser channel; the remote carrier is only usable when explicitly selected. */
+  readonly channel?: string
   readonly at?: string
 }
 
@@ -191,13 +193,23 @@ export function collectCarrierFacts(input: CarrierFactsInput): Carriers {
 function remoteFacts(input: CarrierFactsInput): CarrierFacts {
   const at = input.at
   const facts: CarrierFacts = {}
-  // The remote carrier is explicitly opted in via channel:'remote'; when selected it is
-  // operator-enabled by definition. CDP reachability is proved live by the relay, so the
-  // automation capability is inferred (available) rather than claimed from a binary probe.
-  const status: SupportStatus = 'available'
-  const probeEvidence = [evidence('remote-facts', 'inferred', 'remote carrier drives a paired phone Edge extension through the server relay', at)]
-  put(facts, AUTOMATION_CAPABILITIES, fact(status, [], probeEvidence))
-  facts[VISIBLE_CAPABILITY] = fact('unknown', ['phone-viewport-not-probed'], probeEvidence)
+  // The remote carrier only exists when the operator explicitly selects channel:'remote'. Any
+  // other channel leaves it unusable, so the decision compiler cannot pick it as a fallback on a
+  // machine with no system browser. CDP reachability is proved live by the relay, so a selected
+  // remote carrier infers automation availability rather than claiming a binary probe.
+  const selected = input.channel === 'remote'
+  const probeEvidence = [evidence(
+    'remote-facts',
+    selected ? 'inferred' : 'probed',
+    selected
+      ? 'remote carrier drives a paired phone Edge extension through the server relay'
+      : `remote carrier not selected (channel ${input.channel ?? 'unknown'})`,
+    at,
+  )]
+  put(facts, AUTOMATION_CAPABILITIES, selected
+    ? fact('available', [], probeEvidence)
+    : fact('unavailable', ['remote-carrier-not-selected'], probeEvidence))
+  facts[VISIBLE_CAPABILITY] = selected ? fact('unknown', ['phone-viewport-not-probed'], probeEvidence) : fact('unavailable', ['remote-carrier-not-selected'], probeEvidence)
   const notManual = fact('unavailable', ['not-a-web-panel'], [evidence('remote-facts', 'verified', 'remote is an automation carrier, not the in-client manual panel', at)])
   put(facts, MANUAL_CAPABILITIES, notManual)
   put(facts, HOST_CAPABILITIES, fact('unavailable', ['not-a-desktop-sidebar-host'], probeEvidence))
@@ -218,6 +230,7 @@ export function carrierFactsCacheKey(input: CarrierFactsInput): string {
     },
     protocols: input.protocols,
     webPanel: input.webPanel?.present,
+    channel: input.channel,
     system: Object.fromEntries(['chrome', 'edge', 'electron'].map(carrier => [carrier, { detected: input.system?.[carrier as 'chrome' | 'edge' | 'electron']?.detected, cdp: input.system?.[carrier as 'chrome' | 'edge' | 'electron']?.cdp }])),
   })
 }

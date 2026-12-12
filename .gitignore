@@ -11,3 +11,6 @@ p-live.json
 lib/
 node_modules
 *.tgz
+
+# runtime test artifacts
+.dsh-browser/

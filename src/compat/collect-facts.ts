@@ -36,6 +36,8 @@ export interface CollectCompatibilityFactsOptions {
   readonly settings?: SettingsFacts
   readonly settingsPath?: string
   readonly system?: Partial<Record<'chrome' | 'edge' | 'electron', BinaryCarrierInput>>
+  /** Explicit channel override for fixtures; the real collector reads it from resolved settings. */
+  readonly channel?: string
   readonly env?: NodeJS.ProcessEnv
   readonly platform?: NodeJS.Platform
   readonly arch?: string
@@ -135,6 +137,7 @@ export function collectCompatibilityFacts(options: CollectCompatibilityFactsOpti
     webPanel: options.webPanelPresent === undefined
       ? host.kind === 'web' ? {} : undefined
       : { present: options.webPanelPresent },
+    channel: options.channel ?? settings.settings.browser.channel,
     system,
     at,
   }
