@@ -10,59 +10,9 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 
 import { dragScript, PROBE_INSTALL_SCRIPT, PROBE_VERSION, probeCallScript, pageOperationScript } from '../lib/browser/page-probe.js'
+import { redactBodyText, sensitiveBodyKey } from '../lib/browser/body-redaction.js'
+import { install, makePage } from './helpers/page-probe-fixture.mjs'
 
-/** A page just complete enough for the probe: no real DOM, but the same entry points. */
-function makePage(overrides = {}) {
-  const dispatched = []
-  const element = {
-    tagName: 'DIV',
-    innerText: 'Agree and continue',
-    textContent: 'Agree and continue',
-    childNodes: [{ nodeType: 3, textContent: 'Agree and continue' }],
-    getAttribute: () => null,
-    getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 20 }),
-    dispatchEvent: event => { dispatched.push(event.type); return true },
-    querySelectorAll: () => [],
-    parentElement: null,
-  }
-  const sandbox = {
-    console: { log: () => {}, info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
-    document: {
-      readyState: 'complete',
-      documentElement: {},
-      body: { innerText: 'hello world' },
-      elementFromPoint: () => element,
-      querySelector: () => null,
-      querySelectorAll: selector => selector === '#missing' ? [] : [element],
-      evaluate: () => ({ singleNodeValue: null }),
-      _listeners: {},
-      addEventListener(type, listener) { (this._listeners[type] ??= []).push(listener) },
-      removeEventListener(type, listener) { this._listeners[type] = (this._listeners[type] ?? []).filter(item => item !== listener) },
-    },
-    getComputedStyle: () => ({ position: 'static', zIndex: '0' }),
-    performance: { timeOrigin: Date.now() },
-    URL,
-    location: { href: 'https://fixture.test/' },
-    MutationObserver: class { observe() {} },
-    PointerEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init || {}) } },
-    MouseEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init || {}) } },
-    fetch: async () => ({ status: 200 }),
-    alert: () => 'native-alert',
-    confirm: () => 'native-confirm',
-    prompt: () => 'native-prompt',
-    ...overrides,
-  }
-  sandbox.globalThis = sandbox
-  sandbox.dispatched = dispatched
-  return sandbox
-}
-
-/** Install the probe in a fresh page and return the page plus its probe object. */
-function install(overrides = {}) {
-  const page = makePage(overrides)
-  vm.runInNewContext(PROBE_INSTALL_SCRIPT, page, { filename: 'page-probe.js' })
-  return { page, probe: page.__dshProbe }
-}
 
 test('installing twice keeps the buffers the first install collected', () => {
   const { page, probe } = install()
@@ -108,6 +58,13 @@ test('summary and findText normalize whitespace without deleting lowercase s', (
   assert.equal(probe.summary().text, '')
 })
 
+
+
+test('summary truncates inside the UTF-16 budget without splitting a surrogate pair', () => {
+  const { page, probe } = install()
+  page.document.body.innerText = `${'x'.repeat(399)}😀tail`
+  assert.equal(probe.summary().text, `${'x'.repeat(399)}…`)
+})
 
 test('loginStatus classifies visible sign-in controls without exposing values', () => {
   const node = (tag, attrs = {}, text = '') => ({
@@ -353,6 +310,7 @@ test('locate uses the requested control type to break ties', () => {
   const found = probe.locate('search button', 5)
   assert.equal(found.status, 'found')
   assert.equal(found.candidates[0].described.includes('Search'), true)
+  assert.equal(found.candidates[0].targetText, 'Search')
 })
 
 test('locate type words prefer controls without erasing exact non-control labels', () => {
@@ -401,6 +359,128 @@ test('a fetch is recorded with its status, and its rejection still propagates', 
   await assert.rejects(() => failing.fetch('https://api.test/boom'), /offline/, 'the rejection is not swallowed')
   const failed = failing.__dshProbe.read('network', 'boom', 5).at(-1)
   assert.equal(failed.status, 0, 'and the attempt is still recorded, with status 0')
+})
+
+
+test('explicit network body capture is opt-in, bounded and redacted', async () => {
+  const response = { status: 200, headers: { get: () => null }, clone: () => ({ body: null }) }
+  const { page } = install({ fetch: async () => response })
+  await page.fetch('https://api.test/private', { method: 'POST', body: JSON.stringify({ password: 'before' }) })
+  let row = page.__dshProbe.read('network', 'private', 5).at(-1)
+  assert.equal(row.requestBodySnippet, undefined, 'bodies are not captured by default')
+  assert.equal(page.__dshProbe.setNetworkBodyCapture(true), true)
+  await page.fetch('https://api.test/private', { method: 'POST', body: JSON.stringify({
+    password: 'secret-token',
+    apiKey: 'api-key-secret',
+    nested: { clientSecret: 'client-secret-value', privateKey: 'private-key-value' },
+    keep: 'visible',
+  }) })
+  row = page.__dshProbe.read('network', 'private', 5).at(-1)
+  assert.match(row.requestBodySnippet, /\[redacted\]/u)
+  for (const leaked of ['secret-token', 'api-key-secret', 'client-secret-value', 'private-key-value']) assert.equal(row.requestBodySnippet.includes(leaked), false, leaked)
+  assert.match(row.requestBodySnippet, /visible/u)
+
+  await page.fetch('https://api.test/private', { method: 'POST', body: 'apiKey=form-api-secret&clientSecret=form-client-secret&keep=visible' })
+  row = page.__dshProbe.read('network', 'private', 5).at(-1)
+  assert.equal(row.requestBodySnippet.includes('form-api-secret'), false)
+  assert.equal(row.requestBodySnippet.includes('form-client-secret'), false)
+  assert.match(row.requestBodySnippet, /keep=visible/u)
+
+  const exact = '😀'.repeat(4096)
+  await page.fetch('https://api.test/private', { method: 'POST', body: exact })
+  row = page.__dshProbe.read('network', 'private', 5).at(-1)
+  assert.equal(row.requestBody, exact)
+  assert.equal(row.requestBodyTruncated, false)
+  await page.fetch('https://api.test/private', { method: 'POST', body: `${exact}x` })
+  row = page.__dshProbe.read('network', 'private', 5).at(-1)
+  assert.equal(row.requestBody, exact)
+  assert.equal(row.requestBodyTruncated, true)
+})
+
+test('body redaction is stable, precise and fail-closed on truncated credentials', () => {
+  const alreadyRedacted = '{"token":"[redacted]","safe":1}'
+  assert.equal(redactBodyText(alreadyRedacted), alreadyRedacted)
+  const maskedUrl = '{"url":"https://example.test/?token=[redacted]","safe":1}'
+  assert.equal(redactBodyText(maskedUrl), maskedUrl)
+  assert.equal(redactBodyText('{"url":"https://example.test/?token=abc","safe":1}'), '{"url":"https://example.test/?token=[redacted]","safe":1}')
+  assert.equal(redactBodyText('{"url":"https://example.test/?token=abc,def","safe":1}'), '{"url":"https://example.test/?token=[redacted]","safe":1}')
+  assert.equal(redactBodyText('token=abc,def&safe=1'), 'token=[redacted]&safe=1')
+  assert.equal(redactBodyText('token=[abc123]&safe=1'), 'token=[redacted]&safe=1')
+  assert.equal(redactBodyText('token="abc123"&safe=1'), 'token=[redacted]&safe=1')
+  assert.equal(redactBodyText('token={"k":"v"}&safe=1'), 'token=[redacted]&safe=1')
+  assert.equal(redactBodyText('token=prefix[abc def]&safe=1'), 'token=[redacted]&safe=1')
+  assert.equal(redactBodyText('token=abc[unclosed&safe=1'), 'token=[redacted]&safe=1')
+  assert.equal(redactBodyText('password="abc def"'), 'password=[redacted]')
+  assert.equal(redactBodyText('password=abc def&safe=1'), 'password=[redacted]&safe=1')
+  assert.equal(redactBodyText('password="abc"def&safe=1'), 'password=[redacted]&safe=1')
+  assert.equal(redactBodyText('token=prefix[abc def]'), 'token=[redacted]')
+  assert.equal(redactBodyText('api%6Bey=secret&safe=1'), 'api%6Bey=[redacted]&safe=1')
+  assert.equal(redactBodyText('note=don\'t&token=abc\'def&safe=1'), 'note=don\'t&token=[redacted]&safe=1')
+  assert.equal(redactBodyText('x-client-secret: abc,def\nsafe: ok'), 'x-client-secret: [redacted]\nsafe: ok')
+  assert.equal(redactBodyText('  x-api-key: abc,def\nsafe: ok'), '  x-api-key: [redacted]\nsafe: ok')
+  assert.equal(redactBodyText('foo:\n  x-api-key: secret\nsafe: ok'), 'foo:\n  x-api-key: [redacted]\nsafe: ok')
+  assert.equal(redactBodyText('x-api-key:\n  secret\nsafe: ok'), 'x-api-key:[redacted]\nsafe: ok')
+  assert.equal(redactBodyText('Authorization: Bearer abc\n\n{}'), 'Authorization: [redacted]\n\n{}')
+  assert.equal(redactBodyText('token:\n  first\n\n  second\nsafe: ok'), 'token:[redacted]\n\nsafe: ok')
+  assert.equal(redactBodyText('Authorization: Bearer abc\n\n  {}'), 'Authorization: [redacted]\n\n  {}')
+  assert.equal(redactBodyText('token: |\n  first\n\n  second\nsafe: ok'), 'token: [redacted]\n\nsafe: ok')
+  assert.equal(redactBodyText('parent:\n  token: secret\n  status: ok'), 'parent:\n  token: [redacted]\n  status: ok')
+  assert.equal(redactBodyText('------b\r\nContent-Disposition: form-data; name="password"\r\n\r\nsecret-value\r\n------b--\r\n'), '------b\r\nContent-Disposition: form-data; name="password"\r\n\r\n[redacted]\r\n------b--\r\n')
+  assert.equal(redactBodyText('<root><password>secret</password><safe>ok</safe></root>'), '<root><password>[redacted]</password><safe>ok</safe></root>')
+  assert.equal(redactBodyText('<root><password/><safe>ok</safe></root>'), '<root><password/><safe>ok</safe></root>')
+  assert.equal(redactBodyText('<html><input><br><safe>ok</safe></html>'), '<html><input><br><safe>ok</safe></html>')
+  assert.equal(redactBodyText('<input type="password" value="secret"><safe>ok</safe>'), '<input type="password" value="[redacted]"><safe>ok</safe>')
+  assert.equal(redactBodyText('<input name="password" value="secret">'), '<input name="password" value="[redacted]">')
+  assert.equal(redactBodyText('<textarea name="password">secret</textarea>'), '<textarea name="password">[redacted]</textarea>')
+  assert.equal(redactBodyText('<!-- password=secret -->'), '<!-- password=[redacted]-->')
+  assert.equal(redactBodyText('<![CDATA[password=secret]]>'), '<![CDATA[password=[redacted]]]>')
+  assert.equal(typeof redactBodyText('<![CDATA['.repeat(12) + 'password=secret' + ']]>'.repeat(12)), 'string')
+  let deeplyWrapped = 'password=secret'
+  for (let index = 0; index < 10; index += 1) deeplyWrapped = JSON.stringify({ payload: deeplyWrapped })
+  assert.equal(redactBodyText(deeplyWrapped).includes('secret'), false)
+  assert.equal(redactBodyText('<x apiKey="secret" safe="ok"></x>'), '<x apiKey="[redacted]" safe="ok"></x>')
+  assert.equal(redactBodyText('<div password="abc def"><b>ok</b></div>'), '<div password="[redacted]"><b>ok</b></div>')
+  assert.equal(redactBodyText('<x apiKey="secret'), '<x apiKey=[redacted]')
+  assert.equal(redactBodyText('<root><password>secret'), '<root><password>[redacted]')
+  assert.equal(redactBodyText('{"payload":"{\\"apiKey\\":\\"secret\\",\\"safe\\":1}","ok":true}'), '{"payload":"{\\"apiKey\\":\\"[redacted]\\",\\"safe\\":1}","ok":true}')
+  assert.equal(redactBodyText('{"html":"<div password=\\"abc def\\">x</div>","safe":1}'), '{"html":"<div password=\\"[redacted]\\">x</div>","safe":1}')
+  assert.equal(redactBodyText('{"html":"<password>secret","safe":1}'), '{"html":"<password>[redacted]","safe":1}')
+  assert.equal(redactBodyText('<a href="https://x/?token=secret&ok=1">x</a>'), '<a href="https://x/?token=[redacted]&ok=1">x</a>')
+  assert.equal(redactBodyText('<x token=abc/def></x>'), '<x token=[redacted]></x>')
+  assert.equal(redactBodyText('{"id":12345678901234567890,"token":"secret"}'), '{"id":12345678901234567890,"token":"[redacted]"}')
+  assert.equal(redactBodyText('{"credentials":"secret"}'), '{"credentials":"[redacted]"}')
+  assert.equal(redactBodyText('{"https://x/?token=secret&ok=1":true,"safe":1}'), '{"https://x/?token=[redacted]&ok=1":"[redacted]","safe":1}')
+  assert.equal(redactBodyText('{"urls":["https://x/?token=secret&ok=1"],"safe":1}'), '{"urls":["https://x/?token=[redacted]&ok=1"],"safe":1}')
+  assert.equal(redactBodyText('{"n":1.2300,"n":2,"token":"secret"}'), '{"n":1.2300,"n":2,"token":"[redacted]"}')
+  assert.equal(redactBodyText('{"n":1e-9999,"token":"secret"}'), '{"n":1e-9999,"token":"[redacted]"}')
+  assert.equal(redactBodyText('<x data=\'{"token":"secret"}\'></x>'), '<x data=\'{"token":"[redacted]"}\'></x>')
+  assert.equal(redactBodyText('<x data="{\'token\':\'secret\'}"></x>'), '<x data="{\'token\':\'[redacted]\'}"></x>')
+  assert.equal(redactBodyText('[info] password=secret'), '[info] password=[redacted]')
+  assert.equal(redactBodyText('{"payload":"password=secret').includes('password=secret'), false)
+  assert.equal(redactBodyText('Authorization: Bearer abc123=='), 'Authorization: [redacted]')
+  assert.equal(redactBodyText('prefix Bearer abc123=='), 'prefix Bearer [redacted]')
+  assert.equal(redactBodyText('<x a="\\"><password>secret</password></x>'), '<x a="\\"><password>[redacted]</password></x>')
+  const manySignedUrls = JSON.stringify({ urls: Array.from({ length: 200 }, (_, index) => `https://example.test/${index}?token=sig-${index},suffix`) })
+  assert.equal(redactBodyText(manySignedUrls).includes('sig-'), false)
+  const preciseIds = '{"apiKey":"secret","id":9007199254740993}'
+  assert.equal(redactBodyText(preciseIds), '{"apiKey":"[redacted]","id":9007199254740993}')
+  assert.equal(redactBodyText('{"password":"secret-prefix').includes('secret-prefix'), false)
+  assert.equal(redactBodyText('{"privateKey":{"d":"secret"},"keep":"ok"'), '{"privateKey":"[redacted]","keep":"ok"')
+  assert.equal(sensitiveBodyKey('passwordRequired'), false)
+  assert.equal(sensitiveBodyKey('apiKeyRequired'), false)
+  assert.equal(sensitiveBodyKey('sessionIdLength'), false)
+  assert.equal(sensitiveBodyKey('sessionTimeoutSeconds'), false)
+  assert.equal(sensitiveBodyKey('sessionId'), true)
+  assert.equal(sensitiveBodyKey('APIKey'), true)
+  assert.equal(sensitiveBodyKey('apikey'), true)
+  assert.equal(sensitiveBodyKey('JSESSIONID'), true)
+  assert.equal(sensitiveBodyKey('accesstoken'), true)
+  assert.equal(sensitiveBodyKey('clientsecret'), true)
+  assert.equal(sensitiveBodyKey('tokenizer_class'), false)
+  assert.equal(sensitiveBodyKey('password1'), true)
+  assert.equal(sensitiveBodyKey('password2'), true)
+  assert.equal(sensitiveBodyKey('cookies'), true)
+  assert.equal(redactBodyText('{"note":"Bearer\\u0020escaped-secret"}'), '{"note":"Bearer [redacted]"}')
 })
 
 test('fetch and resource rows carry safe waterfall metadata without bodies', async () => {
@@ -496,6 +576,39 @@ test('XHR relative URLs are normalized before redirect reporting', () => {
   assert.equal(page.__dshProbe.read('network', 'api', 5).at(-1).finalUrl, '', 'document base resolution is not a redirect')
 })
 
+test('XHR body capture keeps UTF-16 truncation flags aligned at emoji boundaries', () => {
+  class XHR {
+    constructor() { this.listeners = {}; this.status = 200; this.responseText = '' }
+    open(method, url) { this.opened = [method, url] }
+    addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener) }
+    removeEventListener(type, listener) { this.listeners[type] = (this.listeners[type] ?? []).filter(item => item !== listener) }
+    getResponseHeader() { return null }
+    getAllResponseHeaders() { return '' }
+    send() { for (const listener of this.listeners.loadend ?? []) listener.call(this) }
+  }
+  const { page, probe } = install({ XMLHttpRequest: XHR })
+  probe.setNetworkBodyCapture(true)
+  const exact = '😀'.repeat(32768)
+  const xhr = new page.XMLHttpRequest()
+  xhr.open('POST', '/api')
+  xhr.responseText = exact
+  xhr.send(exact)
+  const row = probe.read('network', '/api', 5).at(-1)
+  assert.equal(row.requestBody.length, 8192)
+  assert.equal(row.requestBodyTruncated, true)
+  assert.equal(row.responseBody, exact)
+  assert.equal(row.responseBodyTruncated, false)
+
+  const overflow = new page.XMLHttpRequest()
+  overflow.open('POST', '/api')
+  overflow.responseText = '😀'.repeat(33000)
+  overflow.send('')
+  const truncated = probe.read('network', '/api', 5).at(-1)
+  assert.equal(truncated.responseBody.length, 65536)
+  assert.equal(truncated.responseBody.endsWith('😀'), true)
+  assert.equal(truncated.responseBodyTruncated, true)
+})
+
 test('restricted resource timing omits unavailable phases and cache entries use encoded size', () => {
   const { probe } = install({
     PerformanceObserver: class {
@@ -554,6 +667,22 @@ test('settle reports what it can see, and clears a buffer without touching the o
   probe.clear('console')
   assert.equal(probe.read('console', '', 5).length, 0)
   assert.equal(Array.isArray(probe.read('network', '', 5)), true, 'the other buffers are untouched')
+})
+
+
+test('settle excludes old long-poll requests while keeping them visible as evidence', () => {
+  const { probe } = install()
+  probe.pendingStarts.push({ at: Date.now() - 6000 })
+  probe.pending = 1
+  const settled = probe.settle()
+  assert.equal(settled.pending, 0)
+  assert.equal(settled.longPollPending, 1)
+
+  probe.pendingStarts.push({ at: Date.now() })
+  probe.pending = 2
+  const active = probe.settle()
+  assert.equal(active.pending, 1)
+  assert.equal(active.longPollPending, 1)
 })
 
 test('find resolves text to a centre point, and says what it found', () => {
@@ -788,4 +917,47 @@ test('fixed operations reject JavaScript methods and serialize text as data', ()
   const page = makePage()
   assert.equal(vm.runInNewContext(pageOperationScript({ operation: 'text', text: '"); globalThis.injected = true; (' }), page), 'false')
   assert.equal(page.injected, undefined)
+})
+
+test('probe secret redaction keeps whitespace escapes in generated page code', () => {
+  assert.ok(PROBE_INSTALL_SCRIPT.includes('[ \\t]*:[ \\t]*'))
+  assert.ok(PROBE_INSTALL_SCRIPT.includes('bearer(?:\\s'))
+})
+
+test('mutation observation includes open shadow roots', () => {
+  const observed = []
+  class CapturingMutationObserver {
+    constructor(callback) { this.callback = callback }
+    observe(target) { observed.push(target) }
+    disconnect() {}
+  }
+  const page = makePage({ MutationObserver: CapturingMutationObserver })
+  const shadow = { nodeType: 11, querySelectorAll: () => [] }
+  const host = { tagName: 'DIV', shadowRoot: shadow, querySelectorAll: () => [] }
+  page.document.querySelectorAll = selector => selector === '*' ? [host] : []
+  vm.runInNewContext(PROBE_INSTALL_SCRIPT, page, { filename: 'page-probe.js' })
+  assert.ok(observed.includes(page.document), 'the top document is observed')
+  assert.ok(observed.includes(shadow), 'the open shadow root is observed')
+})
+
+test('summary rescans deep root identity and invalidates after a shadow root appears', () => {
+  const observed = []
+  const active = []
+  class CapturingMutationObserver {
+    constructor(callback) { this.callback = callback }
+    observe(target) { observed.push(target); if (!active.includes(target)) active.push(target) }
+    disconnect() { active.length = 0 }
+  }
+  const page = makePage({ MutationObserver: CapturingMutationObserver })
+  const host = { tagName: 'DIV', querySelectorAll: () => [] }
+  page.document.querySelectorAll = selector => selector === '*' ? [host] : []
+  vm.runInNewContext(PROBE_INSTALL_SCRIPT, page, { filename: 'page-probe.js' })
+  const before = page.__dshProbe.summary().mutationGeneration
+  host.shadowRoot = { nodeType: 11, querySelectorAll: () => [] }
+  const after = page.__dshProbe.summary()
+  assert.equal(after.mutationGeneration, before + 1)
+  assert.ok(observed.includes(host.shadowRoot), 'the newly discovered root is observed for later mutations')
+  host.shadowRoot = undefined
+  page.__dshProbe.summary()
+  assert.deepEqual(active, [page.document], 'detached shadow trees stop being retained')
 })

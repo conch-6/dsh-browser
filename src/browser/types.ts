@@ -24,19 +24,11 @@ export type BrowserSessionId = import('./handles.ts').BrowserSessionWireId
  */
 
 export interface BrowserNavigateRequest {
-  /**
-   * The URL to open. Admission (HTTP(S) only) is provider-owned; the seam
-   * itself does not police credentials or private/localhost targets — a
-   * shared real browser legitimately reaches local dev servers.
-   */
+  /** The URL to open. Admission (HTTP(S) only) is provider-owned; the seam does not police credentials or private/localhost targets — a shared real browser legitimately reaches local dev servers. */
   readonly url: string
 }
 
-/**
- * Click at viewport coordinates. Coordinates are viewport-relative pixels in
- * the session's own coordinate space — the same space the human interacts
- * with, so a real view and a relay agree without scaling.
- */
+/** Click at viewport coordinates, in the session's own viewport-relative CSS pixel space — the same space the human interacts with, so a real view and a relay agree without scaling. */
 export interface BrowserClickRequest {
   /** Viewport-relative x in CSS pixels. */
   readonly x: number
@@ -75,6 +67,8 @@ export interface BrowserTypeRequest {
   readonly text: string
   /** Optional element to focus before inserting. */
   readonly target?: BrowserElementTarget
+  /** Dispatch key events for every character instead of bulk-inserting the prefix. */
+  readonly keyEvents?: boolean
 }
 
 /** Scroll the page: by pixel deltas, to an element, or to top/bottom. */
@@ -110,6 +104,8 @@ export interface BrowserElementTarget {
   readonly value: string
   /** 0-based index of the match to use. CSS/XPath default to 0; text needs it when ambiguous. */
   readonly index?: number
+  /** Internal observation citation: index of the document/shadow root captured with the selector. */
+  readonly rootIndex?: number
 }
 
 /** Set the value of one input/textarea/select/contenteditable. */
@@ -120,6 +116,8 @@ export interface BrowserSetValueRequest {
   readonly value: string | number | boolean
   /** Element-lookup budget in ms. Default 5000. */
   readonly timeoutMs?: number
+  /** Submit the containing form after replacing the value. */
+  readonly submit?: boolean
 }
 
 /** Result of a single setValue. */
@@ -130,12 +128,26 @@ export interface BrowserSetValueResult {
   readonly value: string
   /** True when the target is a password input. */
   readonly sensitive?: boolean
+  /** Whether the value read back after input/change matched the requested value; passwords compare length only. */
+  readonly readbackVerified?: boolean
+  /** The input type or control kind that was read back, when known. */
+  readonly inputType?: string
+  /** Whether a requested form submission happened. */
+  readonly submitted?: boolean
+  /** Why a non-sensitive readback mismatched: filtered_or_truncated | reordered | mismatch. */
+  readonly readbackMismatch?: string
 }
 
 /** Result of inserting text. */
 export interface BrowserTypeResult {
   /** True when the focused target is a password input. */
   readonly sensitive?: boolean
+  /** Whether bounded readback evidence matched the typed text. Omitted when the field shape cannot be read. */
+  readonly readbackVerified?: boolean
+  /** Read-back editable value when it is safe to expose; password values are never returned. */
+  readonly actualValue?: string
+  /** Why a non-sensitive readback mismatched: filtered_or_truncated | reordered | mismatch. */
+  readonly readbackMismatch?: string
 }
 
 /** Check/uncheck one checkbox or radio. */
@@ -168,6 +180,21 @@ export interface BrowserSelectResult {
   readonly value: string
   /** The selected option's visible text. */
   readonly text: string
+}
+
+
+/** Result of clearing one control. */
+export interface BrowserClearResult {
+  /** Whether the clear operation completed. */
+  readonly cleared: boolean
+  /** The control kind used for the clear. */
+  readonly method?: string
+  /** Whether post-clear readback matched the expected empty/unchecked state. */
+  readonly readbackVerified?: boolean
+  /** Read-back empty value or boolean state when safe to expose. */
+  readonly actualValue?: string
+  /** The input type or control kind that was read back, when known. */
+  readonly inputType?: string
 }
 
 /** Clear one input/textarea/contenteditable (or uncheck a checkbox/radio). */
@@ -243,6 +270,10 @@ export interface BrowserFillField {
   readonly placeholder?: string
   /** Field kind; defaults to text. */
   readonly kind?: 'text' | 'textarea' | 'checkbox' | 'radio' | 'select'
+  /** Internal observation citation: deep-DOM root index that owns selector/name evidence. */
+  readonly rootIndex?: number
+  /** Internal observation citation: 0-based occurrence among equivalent matches in that root. */
+  readonly index?: number
   /** Value to set: string, number, or boolean (checkbox/radio). For a
    *  multi-select or radio group, the option value (or visible text). */
   readonly value: string | number | boolean
@@ -267,6 +298,16 @@ export interface BrowserFillFieldResult {
   readonly method?: string
   /** Error text when the field could not be filled. */
   readonly error?: string
+  /** Stable error class when one is known, such as invalid_typed_value/not_enabled/not_editable. */
+  readonly errorClass?: string
+  /** Whether post-input readback matched the requested value; passwords compare length only. */
+  readonly readbackVerified?: boolean
+  /** Read-back value or boolean state when safe to expose; password values are omitted. */
+  readonly actualValue?: string
+  /** The input type or control kind that was read back, when known. */
+  readonly inputType?: string
+  /** Why a non-sensitive readback mismatched: filtered_or_truncated | reordered | mismatch. */
+  readonly readbackMismatch?: string
 }
 
 /** Outcome of a batch form fill. */
@@ -277,7 +318,7 @@ export interface BrowserFillResult {
   readonly submitted: boolean
 }
 
-/** Wait request: poll until the page is ready (and optional URL/selector). */
+/** Wait request: poll until text/URL/selector/time conditions are met. */
 export interface BrowserWaitRequest {
   /** Maximum wait in ms. Default 30000. */
   readonly timeoutMs?: number
@@ -289,8 +330,24 @@ export interface BrowserWaitRequest {
   readonly url?: string
   /** Optional CSS selector that must exist (top document or same-origin frames). */
   readonly selector?: string
-  /** Wait for the page load (readyState complete). Default true. */
+  /** Optional visible text that must appear. */
+  readonly text?: string
+  /** Optional visible text that must disappear. When `text` is also present, either text outcome completes the text condition. */
+  readonly textGone?: string
+  /** Fixed time that must pass, in ms. */
+  readonly timeMs?: number
+  /** How several unrelated conditions combine. Default all: every supplied condition must be met. */
+  readonly match?: 'all' | 'any'
+  /** Also wait for page load (readyState interactive/complete). Default true only when no other condition is supplied. */
   readonly loaded?: boolean
+}
+
+/** One wait condition's final evidence. */
+export interface BrowserWaitCondition {
+  readonly kind: 'text' | 'textGone' | 'url' | 'selector' | 'time' | 'load'
+  readonly expected: string
+  readonly satisfied: boolean
+  readonly actual?: string
 }
 
 /** Outcome of a wait: whether the condition was met before the budget ran out. */
@@ -298,6 +355,12 @@ export interface BrowserWaitResult {
   readonly ready: boolean
   /** Why the wait ended: 'condition met' or a short explanation of the miss. */
   readonly reason: string
+  /** Human-readable conditions that were met. */
+  readonly satisfied?: readonly string[]
+  /** Human-readable conditions still missing when the wait ended. */
+  readonly missing?: readonly string[]
+  /** Per-condition evidence. */
+  readonly conditions?: readonly BrowserWaitCondition[]
 }
 
 /**
@@ -359,14 +422,46 @@ export interface BrowserDownloadRequest {
   readonly savePath: string
 }
 
+/** Non-secret network facts a carrier can prove about one download response. */
+export interface BrowserDownloadNetworkEvidence {
+  /** Which trusted browser path produced the response bytes. */
+  readonly mechanism: 'browser-session-network'
+  /** Origin of the final response after redirects; never the full URL, whose query can carry secrets. */
+  readonly finalOrigin: string
+  /** HTTP status of the final response. */
+  readonly status: number
+  /** Whether the request followed at least one redirect. */
+  readonly redirected: boolean
+  /** Bytes received from the response stream. */
+  readonly bytes: number
+  /** SHA-256 of the response stream bytes, lowercase hex. */
+  readonly sha256: string
+}
+
+/** Non-secret provenance evidence tying the committed artifact to the browser response stream. */
+export interface BrowserDownloadProvenance {
+  /** Which trusted browser path produced the response bytes. */
+  readonly mechanism: 'browser-session-network'
+  /** Origin of the final response after redirects; never the full URL, whose query can carry secrets. */
+  readonly finalOrigin: string
+  /** HTTP status of the final response. */
+  readonly status: number
+  /** Whether the request followed at least one redirect. */
+  readonly redirected: boolean
+  /** True when the response-stream digest and the committed-file digest match exactly. */
+  readonly networkVerified: boolean
+}
+
 /** Non-secret evidence about the file a download committed. */
 export interface BrowserDownloadResult {
   /** The admitted local path. */
   readonly path: string
   /** Bytes read from the committed file while hashing it. */
   readonly bytes?: number
-  /** SHA-256 digest of those bytes, lowercase hex. */
+  /** SHA-256 digest of those committed-file bytes, lowercase hex. This is an artifact hash, not by itself proof of network origin. */
   readonly sha256?: string
+  /** Browser-network provenance for the artifact, when the carrier supplies a trusted network path. */
+  readonly provenance?: BrowserDownloadProvenance
 }
 
 /** A serializable cookie, exported from or imported into the browser session. */
@@ -413,13 +508,14 @@ export type BrowserPageOperationRequest =
   | { readonly operation: 'text'; readonly text: string }
   | { readonly operation: 'url' }
   | { readonly operation: 'pulse' }
-  | { readonly operation: 'snapshot' }
+  | ({ readonly operation: 'snapshot' } & BrowserSnapshotRequest)
   | { readonly operation: 'detectChallenge' }
   | { readonly operation: 'pageEpoch' }
   | { readonly operation: 'fillSavedLogin'; readonly credentialId: string; readonly origin: string; readonly expectedEpoch?: unknown }
+  | { readonly operation: 'getNetworkHistory'; readonly reset?: boolean }
   | ({ readonly operation: 'waitFor' } & BrowserWaitRequest)
   | ({ readonly operation: 'a11y' } & BrowserA11yRequest)
-  | { readonly operation: 'fetch'; readonly url: string; readonly init: { readonly method?: string; readonly headers?: Readonly<Record<string, string>>; readonly body?: string } }
+  | { readonly operation: 'fetch'; readonly url: string; readonly init: { readonly method?: string; readonly headers?: Readonly<Record<string, string>>; readonly body?: string; readonly timeoutMs?: number; readonly maxBytes?: number; readonly redirect?: 'follow' | 'error' } }
   | { readonly operation: 'drag'; readonly from: { x: number; y: number }; readonly to: { x: number; y: number }; readonly steps: number }
   | { readonly operation: 'pointer'; readonly action: 'down' | 'move' | 'up'; readonly x?: number; readonly y?: number }
   | { readonly operation: 'upload'; readonly target: { by: 'css' | 'text' | 'xpath'; value: string }; readonly file: { name: string; mime: string; base64: string } }
@@ -442,9 +538,8 @@ export type BrowserPageOperationRequest =
   | { readonly operation: 'forward' }
 
 /** Provider-owned probe operations; JavaScript properties such as constructor are excluded. */
-export type BrowserProbeMethod = 'read' | 'clear' | 'settle' | 'find' | 'overlayAt' | 'summary'
-  | 'findText' | 'hoverAt' | 'setDialogPolicy' | 'dialogStatus' | 'networkCursor' | 'dataSources' | 'loginStatus' | 'checkoutEvidence' | 'locate'
-
+export type BrowserProbeMethod = 'read' | 'clear' | 'settle' | 'find' | 'overlayAt' | 'summary' | 'scanRoots'
+  | 'findText' | 'hoverAt' | 'setDialogPolicy' | 'dialogStatus' | 'setNetworkBodyCapture' | 'networkCursor' | 'dataSources' | 'loginStatus' | 'checkoutEvidence' | 'locate'
 /**
  * Result of an execute. Mirrors CDP `Runtime.evaluate` semantics: either a
  * value (by value, not by reference) or the exception thrown.
@@ -470,11 +565,23 @@ export interface BrowserSnapshotElement {
   readonly x: number
   readonly y: number
   /**
-   * True when the element lives inside an (same-origin) iframe: coordinates
-   * are still top-document, but DOM selectors are frame-scoped — reach the
-   * element via `iframe.contentDocument` in dsh_browser_execute.
+   * True when the element lives inside a same-origin iframe: coordinates are still
+   * top-document, and snapshot/a11y refs already resolve into the frame — pass the
+   * printed ref back as target.ref. Cross-origin frames fail closed and never appear.
    */
   readonly frame?: boolean
+  /** Internal observation citation: deep-DOM root index that owns selector. Not model-facing output. */
+  readonly rootIndex?: number
+}
+
+/** Bounded scope for the fixed snapshot operation. */
+export interface BrowserSnapshotRequest {
+  /** CSS selector limiting collection to matching region(s), including open-shadow/iframe traversal. */
+  readonly selector?: string
+  /** Internal observation citation: deep-DOM root index in which selector is scoped. */
+  readonly rootIndex?: number
+  /** Maximum DOM depth below the scoped root; omitted means unlimited. */
+  readonly depth?: number
 }
 
 /**
@@ -490,6 +597,8 @@ export interface BrowserSnapshotResult {
   readonly elements: readonly BrowserSnapshotElement[]
   /** True when the snapshot was truncated (element cap reached). */
   readonly truncated: boolean
+  /** Probe mutation generation captured atomically with these rows, when available. */
+  readonly mutationGeneration?: number
   /** Human-verification challenge blocking the page, when one is detected. */
   readonly challenge?: BrowserChallenge
   /**
@@ -556,16 +665,22 @@ export interface BrowserA11yNode {
   readonly y: number
   /** True when the node lives inside a same-origin iframe. */
   readonly frame?: boolean
+  /** Internal observation citation: deep-DOM root index that owns selector. Not model-facing output. */
+  readonly rootIndex?: number
 }
 
 /** A11y tree request: what to include, where to look, and how many nodes to return. */
 export interface BrowserA11yRequest {
+  /** Internal observation citation: deep-DOM root index in which selector is scoped. */
+  readonly rootIndex?: number
   /** Include hidden elements (display:none, hidden, aria-hidden). Default false. */
   readonly includeHidden?: boolean
   /** Maximum nodes returned. Default 500; clamped to 10-5000. */
   readonly maxNodes?: number
   /** Optional CSS selector limiting collection to matching region(s); useful on large dynamic pages. */
   readonly selector?: string
+  /** Maximum depth below the scoped root; omitted means unlimited. */
+  readonly depth?: number
 }
 
 /** The page's accessibility tree, flattened into a numbered node list. */
@@ -580,6 +695,8 @@ export interface BrowserA11yResult {
   readonly nodes: readonly BrowserA11yNode[]
   /** True when the result was truncated (maxNodes reached). */
   readonly truncated: boolean
+  /** Probe mutation generation captured atomically with these nodes, when available. */
+  readonly mutationGeneration?: number
 }
 
 /**
@@ -821,7 +938,7 @@ export interface BrowserHistoryEntry {
   /** Monotonic sequence number within the session. */
   readonly seq: number
   /** The operation name. Replayable: navigate | execute | click | type.
-   *  Also recorded (non-replayable): fill | download | flushAuth | restoreAuth. */
+   *  Also recorded (non-replayable): fill | download | flushAuth | restoreAuth | fetch | upload. */
   readonly action: string
   /** The operation's arguments. */
   readonly params: Record<string, unknown>

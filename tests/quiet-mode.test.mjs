@@ -251,6 +251,33 @@ test('quiet mode creates the first Installed Chrome window off-screen in the nor
   assert.deepEqual(moves(browser), [], 'created where it belongs, it never flashes on-screen')
 })
 
+test('quiet presentation activates the background target without revealing its window', async t => {
+  const fake = parkedBrowser()
+  const { browser, host, view } = await quietHost(t, true, fake)
+  await host.presentView(view, 'view', { quiet: true })
+  const activations = browser.commands.filter(c => c.method === 'Target.activateTarget').map(c => c.params)
+  assert.deepEqual(activations, [{ targetId: browser.created[0] }])
+  assert.equal(browser.commands.some(c => c.method === 'Page.bringToFront'), false)
+  assert.deepEqual(moves(browser), [])
+})
+
+test('quiet presentation tolerates missing target state and activation refusal', async t => {
+  const fake = parkedBrowser()
+  const { browser, host, view } = await quietHost(t, true, fake)
+  await host.presentView({ id: 'missing-view' }, 'view', { quiet: true })
+  const stored = host.views.get(view.id)
+  host.sessions.delete(stored.session)
+  await host.presentView(view, 'view', { quiet: true })
+  assert.equal(browser.commands.filter(c => c.method === 'Target.activateTarget').length, 0)
+
+  const refusing = parkedBrowser()
+  const respond = message => message.method === 'Target.activateTarget'
+    ? { error: { message: 'target activation refused' } } : refusing.respond(message)
+  const second = await quietHost(t, true, { respond })
+  await second.host.presentView(second.view, 'view', { quiet: true })
+  assert.equal(second.browser.commands.some(c => c.method === 'Target.activateTarget'), true)
+})
+
 test('a Chromium that rejects window bounds gets its quiet first page, then the window moves off-screen', async t => {
   const fake = parkedBrowser({ left: 10, top: 10 })
   const respond = message => message.method === 'Target.createTarget' && message.params?.left !== undefined

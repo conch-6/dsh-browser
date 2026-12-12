@@ -5,7 +5,7 @@
 
 ## Host and installation
 
-- **DSH version requirement:** `1.0.x` requires DSH **`>=0.2.2-rc.3 <0.3.0`** (CI continuously validates `0.2.2-rc.3`, `0.2.2-rc.5`, and `0.2.3-alpha.3`). Desktop shells still embedding `0.2.2-rc.1` (such as `dataelement/dsh-desktop` 0.14.0) should wait for the shell to upgrade its base, or remain on `0.5.8` for now.
+- **DSH version requirement:** `1.0.x` requires DSH **`>=0.2.2-rc.3 <0.3.0`** (CI continuously validates `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.3`, `0.2.3-alpha.4`, and `0.3.0-alpha.1`; DSH evaluates prereleases inside this range). Desktop shells still embedding `0.2.2-rc.1` (such as `dataelement/dsh-desktop` 0.14.0) should wait for the shell to upgrade its base, or remain on `0.5.8` for now.
 - **Desktop:** Windows and macOS provide in-settings bridge maintenance. Available functionality depends on host-exposed interfaces and bridge state. Host patches are verified against supported DSH **0.2.2-rc.3 / rc.5** builds; arbitrary artifacts with the same version string are not promised to apply. The rc.5 Desktop patch baseline comes from a source build and does not mean every distributed package has been verified. Unrecognized files, backups, or conflicting modifications are refused rather than force-installed.
 - **Web:** manual browsing and references are available; Desktop CDP, native views, and opener semantics are not. The Web host patch does not upgrade an iframe into a native browser.
 - **No standalone fallback:** default and legacy `bundled` / `auto` values use only the sidebar; there is no path that automatically chooses an external browser. Standalone Electron starts only after explicit selection, and that selection triggers a one-time runtime download rather than a silent fallback.
@@ -40,10 +40,10 @@ Screenshots and sizing depend on the selected carrier. The Desktop sidebar may r
 
 ## Downloads and save paths
 
-- `dsh_browser_download` uses `fetch` inside the page context (with login state), is constrained by same-origin/CORS, and permits only HTTP(S) targets.
+- `dsh_browser_download` permits only HTTP(S) targets and carries the browser session's login state. Embedded and system-browser carriers use `fetch` in a fresh isolated JavaScript world, so the page cannot monkey-patch the download path while Chromium still applies the document's cookies, CORS and referrer policy; the desktop bridge uses Chromium's session network stack directly. Redirect evidence is carried explicitly by the direct-network carrier, and non-HTTP(S) redirects are refused. Isolated-world carriers omit network provenance because service workers and cache can make response bytes browser-mediated rather than server evidence.
 - `savePath` must be an **absolute path** inside `downloadDir` (default: the system Downloads directory, recognizing `Downloads`/`下载`/`下載` and `XDG_DOWNLOAD_DIR`; override with `downloadDir`) and **never overwrites an existing file**; `dsh_browser_screenshot`'s `savePath` uses the same admission gate.
-- The single-file limit is **256MB** (streaming, with early refusal by Content-Length); files are written directly by the browser child process. Downloads and screenshots use exclusive random temporary files and never overwrite existing `.part` or final files; filesystems supporting hard links commit atomically, otherwise an exclusive copy is used, and that fallback can leave an incomplete new file after a process crash.
-- Admission also resolves a path's **real ownership**: symlinks inside `downloadDir` cannot redirect writes outside the directory, and dangling links are refused (interpreted as “name already occupied”, not “path free”).
+- The single-file limit is **256MB** (with early refusal by Content-Length). Desktop-bridge downloads stream through an exclusive random temporary file; isolated-world carriers bound each renderer chunk and commit only after the transfer. Downloads and screenshots never overwrite existing `.part` or final files.
+- Admission also resolves a path's **real ownership**: symlinks inside `downloadDir` cannot redirect writes outside the directory, and dangling links are refused (interpreted as “name already occupied”, not “path free”). Final filenames that Windows would silently reinterpret are refused on every platform: trailing dots/spaces, alternate data streams or other Windows-invalid characters, reserved device names, and names whose meaning changes between slash and backslash separator parsing.
 
 ## Local-browser window mode
 

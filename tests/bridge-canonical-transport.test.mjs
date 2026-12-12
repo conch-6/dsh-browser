@@ -32,7 +32,7 @@ test('registered tools retain canonical identity through runtime, provider, host
         if (method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: guest.getURL() }] }
         if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: `frame-${id}`, loaderId: `document-${id}`, url: guest.getURL() } } }
         if (method === 'Page.createIsolatedWorld') return { executionContextId: id }
-        if (method === 'Runtime.evaluate') return { result: { value: params.expression === 'document.readyState' ? 'complete'
+        if (method === 'Runtime.evaluate') return { result: { value: params.expression === 'document.readyState' || params.expression.includes('DOMContentLoaded') ? 'complete'
           : params.expression === 'location.href' ? guest.getURL() : { url: guest.getURL(), title: 'Page', elements: [], truncated: false } } }
         return {}
       } } })
@@ -40,7 +40,7 @@ test('registered tools retain canonical identity through runtime, provider, host
     return guest
   }
   const api = {
-    panelProtocol: 5,
+    panelProtocol: 6,
     panelGuests: owner => [...guests.keys()].filter(id => owners.get(id) === owner),
     initializePanel: async (owner, url, target) => {
       assert.equal(typeof target.viewId, 'string')
@@ -71,6 +71,8 @@ test('registered tools retain canonical identity through runtime, provider, host
   writeFileSync(join(directory, 'bridge.mjs'), source)
   writeFileSync(join(directory, 'guest-proxy.mjs'), readFileSync(new URL('../desktop-bridge/guest-proxy.mjs', import.meta.url)))
   writeFileSync(join(directory, 'native-guests.mjs'), readFileSync(new URL('../desktop-bridge/native-guests.mjs', import.meta.url)))
+writeFileSync(join(directory, 'download-commit.mjs'), readFileSync(new URL('../desktop-bridge/download-commit.mjs', import.meta.url)))
+writeFileSync(join(directory, 'download-electron-network.mjs'), readFileSync(new URL('../desktop-bridge/download-electron-network.mjs', import.meta.url)))
   const bridge = await import(pathToFileURL(join(directory, 'bridge.mjs')))
   const server = bridge.start()
   t.after(() => bridge.stop())
@@ -122,7 +124,15 @@ test('registered tools retain canonical identity through runtime, provider, host
   const listed = await run('list_tabs')
   const id = listed.tabs.find(tab => tab.url === 'https://page3.example/').id
   assert.equal(readTabHandle(id).owner, 'session-a')
-  assert.deepEqual(await run('switch_tab', { tabId: id }), { switched: true })
+  assert.deepEqual(await run('switch_tab', { tabId: id }), {
+    switched: true,
+    ok: true,
+    action: 'switch_tab',
+    target: { tabId: id },
+    dispatch: 'ok',
+    outcome: 'unknown',
+    next: 'continue',
+  })
   assert.equal(selections.at(-1), 3, 'the real bridge selects the listed native page')
   assert.deepEqual((await run('session')).tabs, (await run('list_tabs')).tabs)
   await run('open', { url: 'https://page4.example/' }, 'session-b')
@@ -144,7 +154,15 @@ test('registered tools retain canonical identity through runtime, provider, host
   await assert.rejects(run('close_tab', { tabId: id }), /close refused/)
   assert.ok((await run('list_tabs')).tabs.some(tab => tab.id === id))
   refuseClose = false
-  assert.deepEqual(await run('close_tab', { tabId: id }), { closed: true })
+  assert.deepEqual(await run('close_tab', { tabId: id }), {
+    closed: true,
+    ok: true,
+    action: 'close_tab',
+    target: { tabId: id },
+    dispatch: 'ok',
+    outcome: 'unknown',
+    next: 'continue',
+  })
   assert.equal(guests.has(3), false)
   await assert.rejects(run('close_tab', { tabId: id }), /stale|released/)
   addGuest('session-a', 5)
@@ -162,7 +180,7 @@ test('registered tools retain canonical identity through runtime, provider, host
   assert.equal((await wire.call({ op: 'list', handle: session })).code, 'BROWSER_HANDLE_STALE')
   assert.ok(commands.some(command => command.id === 3 && command.method === 'Runtime.evaluate'))
   assert.ok(commands.some(command => command.id === 2 && command.method === 'Page.getFrameTree'))
-  assert.ok(commands.some(command => command.id === 2 && command.method === 'Runtime.evaluate' && command.params.expression === 'document.readyState'))
+  assert.ok(commands.some(command => command.id === 2 && command.method === 'Runtime.evaluate' && command.params.expression.includes('document.readyState')))
   assert.ok(requests.some(request => request.op === 'releaseSession' && request.handle === session))
   for (const request of requests.filter(request => !Object.hasOwn(request, 'owner') && !bad.includes(request.handle))) {
     if (request.handle !== undefined) assert.match(request.handle, /^dsh-(?:tab|session):v1:/)

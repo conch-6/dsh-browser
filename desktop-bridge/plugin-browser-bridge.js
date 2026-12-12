@@ -22,12 +22,12 @@
  * any user configuration.
  */
 import { createServer, connect as netConnect } from 'node:net'
-import { randomBytes, randomUUID, createHash } from 'node:crypto'
-import { writeFileSync, mkdirSync, readFileSync, unlinkSync, constants } from 'node:fs'
-import { open, mkdir, unlink, link, copyFile } from 'node:fs/promises'
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
+import { writeFileSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, dirname, isAbsolute, resolve } from 'node:path'
-import { app, webContents } from 'electron'
+import { app, net, webContents } from 'electron'
+import { downloadWithElectronNetwork } from './download-electron-network.mjs'
 import { sidebarProxyConfig, parseSystemProxy, normalizeGuestUserAgent, shouldFallbackToSystemProxy, DEFAULT_SIDEBAR_PROXY_BYPASS } from './guest-proxy.mjs'
 import { nativeGuestRegistry } from './native-guests.mjs'
 
@@ -92,8 +92,25 @@ const queues = new Map()
  * by the plugin; an entry is dropped when its guest disappears so a closed tab can be reused.
  */
 const handles = new Map()
+const MAX_RETIRED_IDS = 4096
 const retiredHandles = new Set()
 const retiredSessions = new Set()
+
+function addBounded(set, value, max = MAX_RETIRED_IDS) {
+  if (set.has(value)) return
+  if (set.size >= max) {
+    const oldest = set.values().next().value
+    if (oldest !== undefined) set.delete(oldest)
+  }
+  set.add(value)
+}
+
+function tokensEqual(candidate, expected) {
+  if (typeof candidate !== 'string' || typeof expected !== 'string') return false
+  const left = Buffer.from(candidate, 'utf8')
+  const right = Buffer.from(expected, 'utf8')
+  return left.length === right.length && timingSafeEqual(left, right)
+}
 // Only pending URL opens participate. A passive guest lookup never cancels a navigation.
 const pendingSidebarOpens = new Map()
 // Cancels that arrived while the open's shell resolution was still in flight (the probe is
@@ -110,7 +127,7 @@ const activeRequests = new Set()
  * acceptance script compares this against the file's mtime and says so before testing anything.
  */
 const LOADED_AT = new Date().toISOString()
-const PROTOCOL = 4
+const PROTOCOL = 5
 let sidebarCompanionMethods
 
 async function refreshSidebarCompanionMethods() {
@@ -268,7 +285,7 @@ async function resolveShell() {
   for (const candidate of windows) {
     let hosts
     try {
-      hosts = await candidate.executeJavaScript(`(() => { const api = globalThis.__dshBuiltinBrowser; return !!(api && api.panelProtocol >= 5 && typeof api.initializePanel === 'function') })()`)
+      hosts = await candidate.executeJavaScript(`(() => { const api = globalThis.__dshBuiltinBrowser; return !!(api && api.panelProtocol >= 6 && typeof api.initializePanel === 'function') })()`)
     } catch { continue }
     if (hosts === true) return candidate
   }
@@ -309,63 +326,75 @@ function describe(contents) {
 const CDP_COMMAND_TIMEOUT_MS = 15_000
 /** The operation deadline belongs to the caller; the bridge only adds time for its own error reply. */
 const CDP_COMMAND_REPLY_GRACE_MS = 1_000
-const timedOutGuests = new WeakSet()
+
+async function dispatchCdp(guest, method, params) {
+  // Chromium's CDP keyboard handler can redirect a webview command to the embedder's
+  // focused guest. Send text and keys to this exact guest instead, preserving OS focus.
+  if (guest.getType() === 'webview') {
+    if (method === 'Input.insertText') {
+      if (typeof params?.text !== 'string') throw new Error('Input.insertText requires text')
+      await guest.insertText(params.text)
+      return {}
+    }
+    if (method === 'Input.dispatchKeyEvent') {
+      const event = nativeKeyEvent(params)
+      guest.sendInputEvent(event)
+      if (params.type === 'keyDown' && typeof params.text === 'string' && params.text !== '') {
+        guest.sendInputEvent({ ...event, type: 'char', keyCode: params.text })
+      }
+      return {}
+    }
+  }
+  if (!guest.debugger.isAttached()) guest.debugger.attach('1.3')
+  return await guest.debugger.sendCommand(method, params ?? {})
+}
+
+async function answerCdp(id, method, running, deadline) {
+  let timer
+  const timeoutMs = Number.isFinite(deadline)
+    ? Math.max(1, deadline - Date.now() + CDP_COMMAND_REPLY_GRACE_MS)
+    : CDP_COMMAND_TIMEOUT_MS
+  try {
+    return await Promise.race([
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(codedError('BROWSER_CDP_TIMEOUT', `cdp command ${method} on guest ${id} did not answer within ${timeoutMs}ms; the page takes commands again once it finishes, or close and reopen it`))
+        }, timeoutMs)
+        timer.unref?.()
+      }),
+      running,
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 async function sendCdp(id, method, params, checkCurrent, deadline) {
   const guest = guestById(id)
   if (guest === undefined || guest.isDestroyed()) throw new Error(`guest ${id} is not available`)
-  const previous = queues.get(id) ?? Promise.resolve()
-  const guarded = previous.then(async () => {
+  // Runtime.terminateExecution is the recovery control plane, not another page operation.
+  // Queueing it behind the execution it is meant to interrupt makes recovery impossible.
+  if (method === 'Runtime.terminateExecution') {
+    checkCurrent?.()
+    return await answerCdp(id, method, dispatchCdp(guest, method, params), deadline)
+  }
+  let effect
+  const execute = async () => {
     checkCurrent?.()
     const current = guestById(id)
     if (current !== guest || current.isDestroyed()) throw new Error(`guest ${id} is not available`)
-    if (timedOutGuests.has(current)) throw new Error(`guest ${id} has a timed-out command still running; wait for it to finish, or close and reopen its page`)
-    let timer
-    const running = execute()
-    const timeoutMs = Number.isFinite(deadline)
-      ? Math.max(1, deadline - Date.now() + CDP_COMMAND_REPLY_GRACE_MS)
-      : CDP_COMMAND_TIMEOUT_MS
-    try {
-      return await Promise.race([
-        new Promise((_, reject) => {
-          timer = setTimeout(() => {
-            // A renderer command cannot be cancelled reliably, even by detaching its debugger.
-            // Refuse this page until the command settles and its effects are known.
-            timedOutGuests.add(current)
-            running.then(() => timedOutGuests.delete(current), () => timedOutGuests.delete(current))
-            reject(codedError('BROWSER_CDP_TIMEOUT', `cdp command ${method} on guest ${id} did not answer within ${timeoutMs}ms; the page takes commands again once it finishes, or close and reopen it`))
-          }, timeoutMs)
-          timer.unref?.()
-        }),
-        running,
-      ])
-    } finally {
-      clearTimeout(timer)
+    if (Number.isFinite(deadline) && Date.now() >= deadline) {
+      throw codedError('BROWSER_CDP_TIMEOUT', `cdp command ${method} on guest ${id} expired while queued and was not dispatched`)
     }
-    async function execute() {
-      // Chromium's CDP keyboard handler can redirect a webview command to the embedder's
-      // focused guest. Send text and keys to this exact guest instead, preserving OS focus.
-      if (current.getType() === 'webview') {
-        if (method === 'Input.insertText') {
-          if (typeof params?.text !== 'string') throw new Error('Input.insertText requires text')
-          await current.insertText(params.text)
-          return {}
-        }
-        if (method === 'Input.dispatchKeyEvent') {
-          const event = nativeKeyEvent(params)
-          current.sendInputEvent(event)
-          if (params.type === 'keyDown' && typeof params.text === 'string' && params.text !== '') {
-            current.sendInputEvent({ ...event, type: 'char', keyCode: params.text })
-          }
-          return {}
-        }
-      }
-      if (!current.debugger.isAttached()) current.debugger.attach('1.3')
-      return await current.debugger.sendCommand(method, params ?? {})
-    }
-  })
-  // Keep the chain alive on failure so one bad command does not wedge the guest.
-  queues.set(id, guarded.catch(() => undefined))
+    const running = dispatchCdp(current, method, params)
+    effect = running.catch(() => undefined)
+    return await answerCdp(id, method, running, deadline)
+  }
+  const previous = queues.get(id) ?? Promise.resolve()
+  const guarded = previous.then(execute)
+  // A caller-visible timeout does not mean Chromium stopped applying the command. Keep later
+  // operations behind the underlying effect so recovery, not wall time, decides page order.
+  queues.set(id, guarded.catch(() => effect))
   return await guarded
 }
 
@@ -386,7 +415,7 @@ function nativeKeyEvent(params) {
   return { type: type === 'rawKeyDown' ? 'keyDown' : type, keyCode: type === 'char' ? key : aliases[key] ?? key, modifiers }
 }
 
-/** Download with this guest's authenticated session, streaming directly into an exclusive file. */
+/** Download with this guest's authenticated browser-network session, streaming directly into an exclusive file. */
 async function downloadGuest(guest, url, savePath) {
   let scheme
   try { scheme = new URL(String(url)).protocol } catch { scheme = undefined }
@@ -396,46 +425,11 @@ async function downloadGuest(guest, url, savePath) {
   if (typeof savePath !== 'string' || !isAbsolute(savePath)) throw new Error('download requires an absolute savePath')
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 55_000)
-  let file
-  let reader
-  let temporary
   const limit = 256 * 1024 * 1024
   try {
-    const response = await guest.session.fetch(url, { credentials: 'include', signal: controller.signal })
-    if (!response.ok) throw new Error('download HTTP ' + response.status)
-    if (Number(response.headers.get('content-length') ?? 0) > limit) throw new Error('download too large (limit ' + limit + ' bytes)')
-    await mkdir(dirname(savePath), { recursive: true })
-    temporary = join(dirname(savePath), '.dsh-download-' + randomBytes(16).toString('hex') + '.part')
-    file = await open(temporary, 'wx', 0o600)
-    reader = response.body?.getReader()
-    let total = 0
-    if (reader !== undefined) {
-      for (;;) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        total += chunk.value.byteLength
-        if (total > limit) throw new Error('download too large (limit ' + limit + ' bytes)')
-        for (let offset = 0; offset < chunk.value.byteLength;) {
-          const { bytesWritten } = await file.write(chunk.value, offset, chunk.value.byteLength - offset)
-          if (bytesWritten === 0) throw new Error('download file write made no progress')
-          offset += bytesWritten
-        }
-      }
-    }
-    await file.close()
-    file = undefined
-    controller.signal.throwIfAborted()
-    try {
-      await link(temporary, savePath)
-    } catch (error) {
-      if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV', 'ENOSYS'].includes(error?.code)) throw error
-      await copyFile(temporary, savePath, constants.COPYFILE_EXCL)
-    }
+    return await downloadWithElectronNetwork(net, guest.session, url, savePath, { maxBytes: limit, signal: controller.signal })
   } finally {
     controller.abort()
-    await file?.close().catch(() => {})
-    await reader?.cancel().catch(() => {})
-    if (temporary !== undefined) await unlink(temporary).catch(() => {})
     clearTimeout(timer)
   }
 }
@@ -457,14 +451,15 @@ async function downloadGuest(guest, url, savePath) {
  * @param url - address to load when a panel has to be opened.
  * @returns the renderer's verdict, normalized so a malformed answer is a named failure.
  */
-async function evaluatePanelService(shellId, sessionId, url, viewId, guestId, deadline = Date.now() + 30_000, transactionId, hooks) {
+async function evaluatePanelService(shellId, sessionId, url, viewId, guestId, deadline = Date.now() + 30_000, transactionId, hooks, createOnly = false) {
   const target = JSON.stringify({
     viewId, deadline, transactionId,
+    ...createOnly === true ? { createOnly: true } : {},
     ...(Number.isSafeInteger(guestId) && guestId > 0) || typeof guestId === 'string' ? { guestId } : {},
   })
   const expression = `(async () => {
     const api = globalThis.__dshBuiltinBrowser;
-    if (!api || api.panelProtocol < 5 || typeof api.initializePanel !== 'function') {
+    if (!api || api.panelProtocol < 6 || typeof api.initializePanel !== 'function') {
       return JSON.stringify({ ok: false, code: 'panel-initialization-failed', reason: 'reload the browser plugin client for transactional sidebar initialization' });
     }
     try {
@@ -780,7 +775,7 @@ function wireHandle(wire, kind) {
 
 function retireHandle(handle) {
   handles.delete(handle)
-  retiredHandles.add(handle)
+  addBounded(retiredHandles, handle)
 }
 
 function boundGuest(handle) {
@@ -878,7 +873,7 @@ async function dispatch(request, checkCurrent, hooks) {
       for (const [key, entry] of handles) {
         if (entry.owner === scope.owner && entry.session === scope.session && entry.guest === guest) { handle = key; break }
       }
-      if (handle === undefined) handle = 'dsh-tab:v1:' + encodeURIComponent(JSON.stringify([scope.owner, scope.session, 'page:' + randomUUID()]))
+      if (handle === undefined) handle = 'dsh-tab:v1:' + encodeURIComponent(JSON.stringify([scope.owner, scope.session, 'page:' + String(id)]))
       bindGuest(handle, guest)
       sidebar.push({ ...describe(guest), id: handle })
     }
@@ -907,7 +902,7 @@ async function dispatch(request, checkCurrent, hooks) {
         catch (error) { failures.push(String(error?.message ?? error)) }
       }
     }
-    retiredSessions.add(request.handle)
+    addBounded(retiredSessions, request.handle)
     for (const [key, entry] of handles) {
       if (entry.owner === owner && entry.session === scope.session) retireHandle(key)
     }
@@ -926,7 +921,7 @@ async function dispatch(request, checkCurrent, hooks) {
     const deadline = Number.isFinite(request.deadline) ? request.deadline : Date.now() + 30_000
     if (Date.now() >= deadline) throw codedError('BROWSER_INITIALIZATION_TIMEOUT', 'sidebar initialization deadline expired')
     checkCurrent?.()
-    const first = await evaluatePanelService(shell.id, owner, url, request.handle, undefined, deadline, request.transactionId, hooks)
+    const first = await evaluatePanelService(shell.id, owner, url, request.handle, undefined, deadline, request.transactionId, hooks, request.createOnly === true)
     checkCurrent?.()
     try {
       if (first.ok !== true) {
@@ -999,8 +994,8 @@ async function dispatch(request, checkCurrent, hooks) {
   const guest = boundGuest(request.handle)
   if (op === 'cdp') return { ok: true, result: await sendCdp(guest.id, String(request.method ?? ''), request.params, checkCurrent, request.deadline) }
   if (op === 'download') {
-    await downloadGuest(guest, request.url, request.savePath)
-    return { ok: true, path: request.savePath }
+    const transfer = await downloadGuest(guest, request.url, request.savePath)
+    return { ok: true, path: request.savePath, transfer }
   }
   if (op === 'showTab') {
     if (!shell) throw new Error('no shell window to drive')
@@ -1333,9 +1328,11 @@ export function start(api) {
   const server = createServer(socket => {
     sockets.add(socket)
     const controller = new AbortController()
-    let buffer = ''
+    const MAX_AUTHED_FRAME_BYTES = 32 * 1024 * 1024
+    const MAX_UNAUTHED_FRAME_BYTES = 64 * 1024
+    let pendingChunks = []
+    let pendingBytes = 0
     let authed = false
-    socket.setEncoding('utf8')
     const authenticationDeadline = setTimeout(() => socket.destroy(), 5_000)
     authenticationDeadline.unref?.()
     socket.on('close', () => {
@@ -1344,20 +1341,27 @@ export function start(api) {
       controller.abort(codedError('bridge-request-abandoned', 'the bridge client disconnected'))
     })
     socket.on('data', chunk => {
-      if (Buffer.byteLength(buffer, 'utf8') + Buffer.byteLength(chunk, 'utf8') > 32 * 1024 * 1024) {
+      if (pendingBytes + chunk.length > MAX_AUTHED_FRAME_BYTES) {
         socket.destroy()
         return
       }
-      buffer += chunk
-      let newline = buffer.indexOf('\n')
-      while (newline !== -1) {
-        const line = buffer.slice(0, newline).trim()
-        if (Buffer.byteLength(line, 'utf8') > (authed ? 32 * 1024 * 1024 : 64 * 1024)) {
+      let offset = 0
+      while (offset < chunk.length) {
+        const newline = chunk.indexOf(0x0a, offset)
+        if (newline === -1) break
+        const tail = chunk.subarray(offset, newline)
+        const frameBytes = pendingBytes + tail.length
+        if (frameBytes > (authed ? MAX_AUTHED_FRAME_BYTES : MAX_UNAUTHED_FRAME_BYTES)) {
           socket.destroy()
           return
         }
-        buffer = buffer.slice(newline + 1)
-        newline = buffer.indexOf('\n')
+        const frame = pendingChunks.length === 0
+          ? tail
+          : Buffer.concat([...pendingChunks, tail], frameBytes)
+        pendingChunks = []
+        pendingBytes = 0
+        offset = newline + 1
+        const line = frame.toString('utf8').trim()
         if (line === '') continue
         let request
         try { request = JSON.parse(line) } catch {
@@ -1371,7 +1375,7 @@ export function start(api) {
           return
         }
         if (!authed) {
-          if (request.token !== token) { socket.write(JSON.stringify({ ok: false, error: 'bad token' }) + '\n'); socket.destroy(); return }
+          if (!tokensEqual(request.token, token)) { socket.write(JSON.stringify({ ok: false, error: 'bad token' }) + '\n'); socket.destroy(); return }
           authed = true
           clearTimeout(authenticationDeadline)
           // The authenticating message is NOT a command: a client that sends the
@@ -1400,9 +1404,14 @@ export function start(api) {
             bridgeRequestId: request.bridgeRequestId,
           }) + '\n'))
       }
+      if (offset < chunk.length) {
+        const rest = offset === 0 ? chunk : chunk.subarray(offset)
+        pendingChunks.push(rest)
+        pendingBytes += rest.length
+      }
       // Authentication may share a TCP chunk with the first real (larger) command. Apply the
       // unauthenticated cap to that frame, not to bytes belonging to an authenticated successor.
-      if (Buffer.byteLength(buffer, 'utf8') > (authed ? 32 * 1024 * 1024 : 64 * 1024)) socket.destroy()
+      if (pendingBytes > (authed ? MAX_AUTHED_FRAME_BYTES : MAX_UNAUTHED_FRAME_BYTES)) socket.destroy()
     })
     socket.on('error', () => { /* client went away */ })
   })

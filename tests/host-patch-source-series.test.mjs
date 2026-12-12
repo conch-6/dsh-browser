@@ -27,7 +27,7 @@ test('main upstream patch series is manifest-verified, renumbered and capability
   assert.equal(metadata.patches.length, series.releases.main.patches.length)
   assert.deepEqual(metadata.patches.map(patch => patch.capabilityLevel), [
     'L1', 'L1', 'L1', 'L3', 'L1', 'L3', 'L2', 'L4', 'L4', 'L1',
-    'L2', 'L2', 'L2', 'L2', 'L2', 'L2', 'L2', 'L3', 'L5',
+    'L2', 'L2', 'L2', 'L2', 'L2', 'L2', 'L2', 'L3', 'L5', 'L1', 'L3', 'L2',
   ])
   assert.equal(metadata.patches[2].subject, 'feat(desktop): report resolved and running main-extension status')
   const total = metadata.patches.length
@@ -35,6 +35,16 @@ test('main upstream patch series is manifest-verified, renumbered and capability
     const text = readFileSync(join(output, patch.file), 'utf8')
     assert.ok(text.includes(`Subject: [PATCH ${String(index + 1).padStart(2, '0')}/${total}]`), patch.file)
     assert.ok(!text.includes(`/18]`), 'stale total must not survive renumbering')
+  }
+})
+
+test('every source series carries the lifecycle recovery fixes represented in the runtime patch', () => {
+  for (const [release, entry] of Object.entries(series.releases)) {
+    const text = entry.patches.map(patch => gunzipSync(readFileSync(new URL(patch.file, root))).toString('utf8')).join('\n')
+    for (const required of ['force.ref()', 'documentIndependentMethods', 'Logical closure must not wait for renderer teardown', 'release revokes the lease without waiting for renderer destruction']) {
+      assert.ok(text.includes(required), `${release} source series carries ${required}`)
+    }
+    assert.equal(text.includes('forcefullyCrashRenderer'), false, `${release} never crashes a shared renderer process to close one lease`)
   }
 })
 
@@ -65,6 +75,32 @@ for (const [release, entry] of Object.entries(series.releases)) {
       git(cwd, ['apply', '--cached', '-'], raw)
     }
     assert.equal(git(cwd, ['write-tree', '--missing-ok']), entry.sourceTree)
+    const patchText = last.toString()
+    const lines = patchText.split('\n')
+    const subjectIndex = lines.findIndex(line => line.startsWith('Subject: '))
+    assert.notEqual(subjectIndex, -1)
+    let subject = lines[subjectIndex].slice('Subject: '.length).replace(/^\[PATCH[^\]]*\] ?/, '')
+    let lineIndex = subjectIndex + 1
+    while (lineIndex < lines.length && lines[lineIndex].startsWith(' ')) {
+      subject += ` ${lines[lineIndex].trim()}`
+      lineIndex += 1
+    }
+    while (lineIndex < lines.length && lines[lineIndex] !== '') lineIndex += 1
+    lineIndex += 1
+    const body = []
+    while (lineIndex < lines.length && lines[lineIndex] !== '---') {
+      body.push(lines[lineIndex])
+      lineIndex += 1
+    }
+    while (body.at(-1) === '') body.pop()
+    const message = `${subject}\n${body.length ? `\n${body.join('\n')}\n` : ''}`
+    const timestamp = Math.floor(new Date((patchText.match(/^Date: (.+)$/m) || [])[1]).getTime() / 1000)
+    const author = '\u5c71\u4e0e <2315639909@qq.com>'
+    const parent = entry.patches.at(-2).commit
+    const commit = `tree ${entry.sourceTree}\nparent ${parent}\nauthor ${author} ${timestamp} +0000\ncommitter ${author} ${timestamp} +0000\n\n${message}`
+    const object = Buffer.concat([Buffer.from(`commit ${Buffer.byteLength(commit)}\0`), Buffer.from(commit)])
+    assert.equal(createHash('sha1').update(object).digest('hex'), entry.sourceCommit,
+      'the pinned final source commit must identify the exact tree and message shipped in its patch')
     console.log(`${release}: ${entry.patches.length} shipped patches apply in order; source-build tree ${entry.sourceTree}: PASS`)
   })
 }

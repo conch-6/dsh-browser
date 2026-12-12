@@ -1,4 +1,4 @@
-import type { BrowserSessionId, ExportedCookie, VisitedPage } from '../browser/types.ts'
+import type { BrowserDownloadNetworkEvidence, BrowserSessionId, ExportedCookie, VisitedPage } from '../browser/types.ts'
 import type { CarrierPage, CarrierLossReason } from '../browser/types.ts'
 import type { BrowserTabWireId } from '../browser/handles.ts'
 import type { BrowserReferenceTarget } from '../browser-reference/types.ts'
@@ -7,6 +7,7 @@ import type { ExecutionAuthority } from '../compat/execution-authority.ts'
 import type { KeyProtectionPreference } from '../browser/settings.ts'
 import { BrowserError } from '../browser/types.ts'
 import type { DocumentIdentity } from './document-readiness.ts'
+import type { CdpNetworkHistoryEntry } from './cdp-network-buffer.ts'
 
 /** `until`: a hidden page waiting for the person's activation to come to the front stops waiting when this aborts (the takeover ended). */
 export interface QuietRevealOptions { readonly select?: boolean; readonly until?: AbortSignal }
@@ -266,6 +267,11 @@ export interface ElectronViewHandle {
    */
   sendCommand(method: string, params?: Record<string, unknown>, options?: CommandOptions): Promise<Record<string, unknown>>
   /**
+   * Optional bounded cross-navigation CDP network history for this view.
+   * Hosts without a live Network event stream omit it; callers must degrade explicitly.
+   */
+  getNetworkHistory?(options?: { readonly reset?: boolean }): Promise<readonly CdpNetworkHistoryEntry[]>
+  /**
    * Whether this view's CDP can encode JPEG and honour a quality setting.
    *
    * Electron 43's CDP hangs on `Page.captureScreenshot` with `format: 'jpeg'`, so a view
@@ -289,7 +295,7 @@ export interface ElectronViewHandle {
    * @param url - the URL to fetch.
    * @param savePath - where to write it.
    */
-  download?(url: string, savePath: string, options?: CommandOptions): Promise<void>
+  download?(url: string, savePath: string, options?: CommandOptions): Promise<BrowserDownloadNetworkEvidence | void>
   /**
    * Export this view's cookies. Optional; see {@link download} for why it is declared.
    * @returns the cookies, scoped to the view's own page.

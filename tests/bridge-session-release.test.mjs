@@ -95,6 +95,8 @@ async function loadBridge () {
   writeFileSync(file, src)
   writeFileSync(join(folder, 'guest-proxy.mjs'), readFileSync(new URL('../desktop-bridge/guest-proxy.mjs', import.meta.url)))
   writeFileSync(join(folder, 'native-guests.mjs'), readFileSync(new URL('../desktop-bridge/native-guests.mjs', import.meta.url)))
+writeFileSync(join(folder, 'download-commit.mjs'), readFileSync(new URL('../desktop-bridge/download-commit.mjs', import.meta.url)))
+writeFileSync(join(folder, 'download-electron-network.mjs'), readFileSync(new URL('../desktop-bridge/download-electron-network.mjs', import.meta.url)))
   await import('file:///' + file.replace(/\\/g, '/'))
   return { handle: globalThis.__bridge_handle__, handles: globalThis.__bridge_handles__ }
 }
@@ -187,4 +189,25 @@ test('a failed ensureSidebar keeps a guest another handle already holds', async 
     error => error.code === 'BROWSER_DOCUMENT_UNACKNOWLEDGED',
   )
   assert.deepEqual(closedGuests, [], 'a guest a live handle names is not closed on failure')
+})
+
+test('list exposes an unclaimed panel guest through a stable closeable page handle', async () => {
+  const bound = new FakeContents(3, 'webview', 'https://bound.example/')
+  const orphan = new FakeContents(4, 'webview', 'https://orphan.example/')
+  world.contents = [shell, bound, orphan]
+  guestsByOwner = { 'session-list': [3, 4] }
+  handles.clear()
+  closedGuests.length = 0
+  bind(3, 'session-list')
+
+  const orphanHandle = tabWireId({ owner: 'session-list', session: 'browser:test', tab: 'page:4' })
+  const listed = await handle({ op: 'list', handle: sessionWire('session-list') })
+  assert.deepEqual(listed.sidebar.map(guest => guest.id), [wire('session-list'), orphanHandle])
+
+  const answer = await handle({ op: 'closePage', handle: orphanHandle })
+  assert.equal(answer.closed, 1)
+  assert.deepEqual(closedGuests, [{ owner: 'session-list', guestId: 4 }])
+  assert.equal(orphan.destroyed, true)
+  assert.equal(bound.destroyed, false)
+  assert.equal(handles.get(orphanHandle), undefined)
 })

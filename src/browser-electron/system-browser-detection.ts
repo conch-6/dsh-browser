@@ -2,7 +2,7 @@ import { PATH_NAMES, INSTALL_LOCATIONS } from '../../assets/browser-products.mjs
 import { CARRIER_CALL_TIMEOUT_MS, cdpVersionUrl, CDP_DEFAULT_ATTACH_PORT, CDP_ATTACH_PROBE_TIMEOUT_MS } from '../../assets/browser-policy.mjs'
 /**
  * Drive the browser the user already has (Chrome / Edge / any Chromium) instead of
- * the Electron we ship — the same approach Codex Browser Use takes.
+ * the Electron we ship while keeping the operator's everyday profile untouched.
  *
  * WHY
  * The bundled Electron is a private copy with its own profile, so it can never see
@@ -180,37 +180,6 @@ export function resolveLaunchMode(
   return display
     ? { headless: false, why: 'a display is available' }
     : { headless: true, why: 'no DISPLAY or WAYLAND_DISPLAY' }
-}
-
-/**
- * Whether a target URL is one of the blanks a browser opens by itself.
- *
- * Deliberately narrow: `about:blank` and Chrome's own new-tab pages, and nothing else. A wider
- * test ("has no path", "starts with chrome://") would sooner or later match a page the user is
- * reading, and the caller closes what this returns.
- * @param url - the target's reported URL.
- */
-export function isBlankUrl(url: unknown): boolean {
-  if (typeof url !== 'string') return false
-  return url === 'about:blank'
-    || url.startsWith('chrome://newtab')
-    || url.startsWith('chrome://new-tab-page')
-}
-
-/**
- * Whether a page is browser chrome rather than user content.
- *
- * Used only for ATTACHMENT choice, never for closing. It is deliberately broader than
- * {@link isBlankUrl}: chrome://settings is not a page automation should silently take over,
- * while a loose blank-only rule would count it as user content and block single-page attach.
- */
-export function isInternalTargetUrl(url: unknown): boolean {
-  if (typeof url !== 'string' || url === '') return true
-  return url.startsWith('about:')
-    || url.startsWith('chrome://')
-    || url.startsWith('edge://')
-    || url.startsWith('chrome-extension://')
-    || url.startsWith('devtools://')
 }
 
 export function expandLocation(location: string, env: NodeJS.ProcessEnv): string {
@@ -429,18 +398,18 @@ export class CdpClient {
   }
 
   /** Route one CDP message to its waiter. */
-  private readonly eventListeners = new Set<(method: string, params: unknown) => void>()
+  private readonly eventListeners = new Set<(method: string, params: unknown, sessionId?: string) => void>()
 
   /** Receive the browser's own CDP events (those without a command id). */
-  onEvent(listener: (method: string, params: unknown) => void): void { this.eventListeners.add(listener) }
+  onEvent(listener: (method: string, params: unknown, sessionId?: string) => void): void { this.eventListeners.add(listener) }
 
   private onMessage(raw: string): void {
-    let message: { id?: number; method?: string; params?: unknown; result?: unknown; error?: { message?: string } }
+    let message: { id?: number; method?: string; params?: unknown; sessionId?: string; result?: unknown; error?: { message?: string } }
     try { message = JSON.parse(raw) } catch { return }
     if (message.id === undefined) {
       const targetId = message.method === 'Target.targetDestroyed' ? (message.params as { targetId?: unknown } | undefined)?.targetId : undefined
       if (typeof targetId === 'string') this.destroyedTargets.add(targetId)
-      if (typeof message.method === 'string') for (const listener of this.eventListeners) listener(message.method, message.params)
+      if (typeof message.method === 'string') for (const listener of this.eventListeners) listener(message.method, message.params, message.sessionId)
       return
     }
     const entry = this.pending.get(message.id)

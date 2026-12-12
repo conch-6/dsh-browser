@@ -404,7 +404,6 @@ test('navigation rejects an unparsed document at the deadline instead of recordi
   await assert.rejects(provider.navigate(session, { url: 'https://example.com/' }), { code: 'BROWSER_DOCUMENT_TIMEOUT' })
   const entries = await provider.operationJournal.entries(session)
   assert.equal(entries.some(entry => entry.action === 'navigate' && entry.ok === true), false)
-  await assert.rejects(snapshotPage(provider, session), { code: 'BROWSER_GUEST_QUARANTINED' })
   assert.equal(host.views.size, 1, 'readiness failure does not create a replacement guest')
   await provider.close(session)
 })
@@ -484,7 +483,7 @@ test('an older readiness operation cannot acknowledge a newer navigation', async
   const waiting = new Promise(resolve => { entered = resolve })
   let first = true
   handle.sendCommand = async (method, params) => {
-    if (first && method === 'Runtime.evaluate' && params.expression === 'document.readyState') {
+    if (first && method === 'Runtime.evaluate' && params.expression.includes('document.readyState')) {
       first = false
       entered()
       await new Promise(resolve => { release = resolve })
@@ -627,7 +626,7 @@ test('form ops setValue/check/select/clear/getValue use the located element', as
       if (expr.includes('element is not a checkbox')) return { result: { value: { ok: true, checked: true } } }
       if (expr.includes('optionValue')) return { result: { value: { ok: true, value: 'cn', text: 'China' } } }
       if (expr.includes('selectedText')) return { result: { value: { ok: true, value: 'cn', selectedText: 'China' } } }
-      if (expr.includes('setNative')) return { result: { value: { ok: true, method: 'input', value: 'hi' } } }
+      if (expr.includes('setNative')) return { result: { value: { ok: true, method: 'input', value: 'hi', submitted: true } } }
       return { result: { value: { ok: true } } }
     },
   })
@@ -636,6 +635,9 @@ test('form ops setValue/check/select/clear/getValue use the located element', as
   const set = await p.setValue(sid, { target: { by: 'css', value: '#user' }, value: 'hi' })
   assert.equal(set.method, 'input')
   assert.match(lastExpr, /#user/)
+  const submitted = await p.setValue(sid, { target: { by: 'css', value: '#user' }, value: 'hi', submit: true })
+  assert.equal(submitted.submitted, true)
+  assert.match(lastExpr, /requestSubmit\(\)/)
   const chk = await p.check(sid, { target: { by: 'text', value: 'Agree' } })
   assert.equal(chk.checked, true)
   const sel = await p.selectOption(sid, { target: { by: 'xpath', value: '//select' }, optionText: 'China' })
@@ -672,6 +674,18 @@ test('click/type with a target locate in-page first', async () => {
   await p.close(sid)
 })
 
+test('type keyEvents dispatches every character as key input', async () => {
+  const host = makeHost()
+  const p = new ElectronBrowserProvider(host)
+  const sid = await p.open()
+  await p.type(sid, { text: 'hi', keyEvents: true })
+  assert.equal(host.events.keyDown, 2)
+  assert.equal(host.events.keyUp, 2)
+  assert.equal(host.events.insertText, 'hi')
+  assert.equal(host.events.insertTextCalls, 0, 'key-events mode does not bulk-insert a prefix')
+  await p.close(sid)
+})
+
 test('type refuses without inserting when nothing editable has focus', async () => {
   const host = makeHost({ focused: () => ({ editable: false, active: 'BODY' }) })
   const p = new ElectronBrowserProvider(host)
@@ -684,16 +698,16 @@ test('type refuses without inserting when nothing editable has focus', async () 
   assert.deepEqual(classify({ tagName: 'BODY' }), { editable: false, active: 'BODY' })
   assert.deepEqual(classify(null), { editable: false, active: 'nothing' })
   assert.deepEqual(classify({ tagName: 'BUTTON' }), { editable: false, active: 'BUTTON' })
-  assert.deepEqual(classify({ tagName: 'INPUT', type: 'text' }), { editable: true, active: 'INPUT' })
-  assert.deepEqual(classify({ tagName: 'INPUT', type: 'password' }), { editable: true, active: 'INPUT', sensitive: true })
-  assert.deepEqual(classify({ tagName: 'INPUT', type: 'checkbox' }), { editable: false, active: 'INPUT' })
-  assert.deepEqual(classify({ tagName: 'INPUT', type: 'text', readOnly: true }), { editable: false, active: 'INPUT' })
-  assert.deepEqual(classify({ tagName: 'TEXTAREA' }), { editable: true, active: 'TEXTAREA' })
-  assert.deepEqual(classify({ tagName: 'DIV', isContentEditable: true }), { editable: true, active: 'DIV' })
-  assert.deepEqual(classify({ tagName: 'BODY' }, 'on'), { editable: true, active: 'BODY' })
+  assert.deepEqual(classify({ tagName: 'INPUT', type: 'text' }), { editable: true, active: 'INPUT', value: '', valueLength: 0 })
+  assert.deepEqual(classify({ tagName: 'INPUT', type: 'password' }), { editable: true, active: 'INPUT', valueLength: 0, sensitive: true })
+  assert.deepEqual(classify({ tagName: 'INPUT', type: 'checkbox' }), { editable: false, active: 'INPUT', value: '', valueLength: 0 })
+  assert.deepEqual(classify({ tagName: 'INPUT', type: 'text', readOnly: true }), { editable: false, active: 'INPUT', value: '', valueLength: 0 })
+  assert.deepEqual(classify({ tagName: 'TEXTAREA' }), { editable: true, active: 'TEXTAREA', value: '', valueLength: 0 })
+  assert.deepEqual(classify({ tagName: 'DIV', isContentEditable: true }), { editable: true, active: 'DIV', value: '', valueLength: 0 })
+  assert.deepEqual(classify({ tagName: 'BODY' }, 'on'), { editable: true, active: 'BODY', value: '', valueLength: 0 })
   assert.deepEqual(classify({ tagName: 'X-EDITOR' }), { editable: true, active: 'X-EDITOR', sensitive: true }, 'a closed shadow root hides its focused field')
   assert.deepEqual(classify({ tagName: 'X-BUTTON', shadowRoot: { activeElement: null } }), { editable: false, active: 'X-BUTTON' })
-  assert.deepEqual(classify({ tagName: 'X-FIELD', shadowRoot: { activeElement: { tagName: 'INPUT', type: 'email' } } }), { editable: true, active: 'INPUT' })
+  assert.deepEqual(classify({ tagName: 'X-FIELD', shadowRoot: { activeElement: { tagName: 'INPUT', type: 'email' } } }), { editable: true, active: 'INPUT', value: '', valueLength: 0 })
   assert.deepEqual(classify({ tagName: 'IFRAME', contentDocument: { designMode: 'off', activeElement: { tagName: 'BODY' } } }), { editable: false, active: 'BODY' })
   assert.deepEqual(classify({ tagName: 'IFRAME', contentDocument: null }), { editable: true, active: 'IFRAME', sensitive: true })
   await p.close(sid)
@@ -878,23 +892,6 @@ test('snapshot and a11y answer a blank tab immediately instead of running a coll
   assert.ok(elapsed < 2_000, 'neither call waited on the collector; took ' + String(elapsed) + 'ms')
 
   await p.close(sid)
-})
-
-test('a timed-out execution quarantines its guest without silently replacing its page', async () => {
-  const host = makeHost({ evaluate: () => new Promise(() => {}) })
-  const provider = new ElectronBrowserProvider(host)
-  const session = await provider.open()
-  await provider.navigate(session, { url: 'https://example.com/' })
-  const before = (await provider.listTabs(session))[0]
-  const handle = host.views.values().next().value
-  await assert.rejects(provider.execute(session, { script: 'while (true) {}', timeoutMs: 5 }), { code: 'BROWSER_EXECUTE_TIMEOUT' })
-  assert.equal(host.views.size, 1)
-  assert.equal(host.views.values().next().value, handle)
-  assert.deepEqual((await provider.listTabs(session))[0], before)
-  await assert.rejects(snapshotPage(provider, session), { code: 'BROWSER_GUEST_QUARANTINED' })
-  await provider.reset(session)
-  assert.notEqual((await provider.listTabs(session))[0].id, before.id)
-  await provider.close(session)
 })
 
 // Issue #37's other half: a blank page must not read as a successful, empty read.

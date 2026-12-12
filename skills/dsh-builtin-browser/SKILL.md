@@ -11,9 +11,11 @@ If an operation reports a missing or stale carrier, explain the limitation and a
 to repair the bridge or select another supported carrier. Do not open another browser
 as a fallback on your own.
 
-The default surface exposes core `dsh_browser_*` tools. For a missing native tool, use
-`dsh_browser_load_tools` with an array of group names, such as `{groups: ['debug']}`.
-Groups: `forms`, `navigation`, `debug`, `session`, `more`.
+The default surface exposes core `dsh_browser_*` tools: open/observe/read, `dsh_browser_do`,
+`dsh_browser_wait`, public web fetch, artifact readback, human takeover and help. Direct input
+primitives stay out of the default surface; use `dsh_browser_do` first. For a missing native
+tool, use `dsh_browser_load_tools` with an array of group names, such as `{groups: ['debug']}`.
+Groups: `interaction`, `locate`, `forms`, `navigation`, `debug`, `session`, `more`.
 
 Use `dsh_browser_do` for a fixed list of steps. In standard mode, use `dsh_browser_code`
 for loops and branching; in PTC mode with the default surface, use DSH's `run_code`.
@@ -23,16 +25,24 @@ survive between cells. Call any browser tool with
 Independent reads may overlap under `Promise.all`; actions run in order. Print findings
 as you go; output printed before a deadline or mid-run cancellation is returned.
 
+The standard trajectory is ref-first: open, observe, act on the refs the observation printed,
+reuse the `state.refs` an action returns, and only fall back to `js()`/CSS when no ref applies:
+
 ```js
 await goto_url('https://example.com/search')
-await type('input[name=q]', 'wireless headphones', { submit: true })
+const snap = await snapshot()           // prints e3 searchbox "Search", e4 button "Go", ...
+await fill_input('e3', 'wireless headphones')
+await click('e4')                        // or type('e3', '...', { submit: true })
 await wait_for_element('.result')
 const rows = await js(`[...document.querySelectorAll('.result')].slice(0, 10).map(r => ({
   title: r.querySelector('h3')?.innerText, price: r.querySelector('.price')?.innerText }))`)
 rows.length
 ```
 
-The next cell can keep using `rows`.
+The next cell can keep using `rows`. Refs belong to the observation that produced them: navigation
+or DOM mutation invalidates them, so after a `stale_ref` error capture a fresh `snapshot()` —
+never retry an old number. When a page is a bot wall or its data is public, prefer
+`inspect_data_sources()`/`fetch_json()` or the site's API over DOM scraping.
 
 ## Helpers
 

@@ -83,6 +83,32 @@ const LONG_ORDER_FORM = page('Order form', `
   <p><button type="submit">Submit order</button></p>
 </form>`)
 
+
+const OVERLAY_TYPE = page('Overlay type', `
+<label for="query">Search</label><input id="query" autocomplete="off">
+<div id="overlay" hidden><label for="overlay-input">Overlay search</label><input id="overlay-input"><ul id="suggestions" role="listbox" hidden><li id="suggestion-alpha" role="option" tabindex="0">Alpha result</li></ul></div>
+<p id="typed-target">none</p><p id="suggestion-chosen">none</p>
+<label for="party-date">Party date</label><input type="date" id="party-date">
+<label for="volume">Volume</label><input type="range" id="volume" min="1" max="10">
+<label for="readonly-note">Readonly note</label><input id="readonly-note" value="fixed" readonly>
+  <div id="card-wrapper"><label for="real-card">Card number</label><input id="real-card"></div>
+  <div id="decoy-wrapper"><input id="real-decoy"><input id="hidden-decoy" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0"></div>
+  <div id="multi-wrapper"><input id="first-editable"><input id="second-editable"></div>
+<div style="position:relative;height:260px" aria-hidden="false">
+  <button type="button" id="covered-action" style="position:absolute;left:20px;top:200px;width:120px;height:30px">Covered action</button>
+  <div id="click-cover" style="position:absolute;left:20px;top:200px;width:120px;height:30px;z-index:5;background:rgba(255,255,255,.01)"></div>
+</div>
+<script>
+  const overlayInput = document.getElementById('overlay-input')
+  query.addEventListener('click', () => {
+    document.getElementById('overlay').hidden = false
+    setTimeout(() => overlayInput.focus(), 0)
+  })
+  query.addEventListener('input', () => { document.getElementById('typed-target').textContent = 'query:' + query.value })
+  overlayInput.addEventListener('input', () => { document.getElementById('typed-target').textContent = 'overlay:' + overlayInput.value; document.getElementById('suggestions').hidden = overlayInput.value === '' })
+  document.getElementById('suggestion-alpha').addEventListener('click', () => { document.getElementById('suggestion-chosen').textContent = 'alpha' })
+</script>`)
+
 const SCROLL_CLICK = page('Scroll click', `
 <button type="button" id="top-action">Top action</button>
 <p id="chosen">none</p>
@@ -153,6 +179,19 @@ const SHADOW = page('Shadow DOM', `
   })
 </script>`)
 
+
+const NAMED_MATCHES = page('Named matches field', '<form><input name="matches" aria-label="Matches"><button>Search</button></form>')
+
+const ROOT_ORDER_FRAME = `<!doctype html><body>${Array.from({ length: 58 }, (_, index) => `<button>frame ${index + 1}</button>`).join('')}</body>`
+const ROOT_ORDER = page('Nested root order', `
+<div id="outer-host"><div id="sibling-host"></div></div>
+<button>top control</button>
+<script>
+  const outer = document.getElementById('outer-host').attachShadow({ mode: 'open' })
+  outer.innerHTML = '<button>outer shadow control</button><iframe style="width:500px;height:300px;border:0" srcdoc="${escape(ROOT_ORDER_FRAME)}"></iframe>'
+  document.getElementById('sibling-host').attachShadow({ mode: 'open' }).innerHTML = '<button>sibling shadow control</button>'
+</script>`)
+
 const CANVAS = page('Canvas', `
 <canvas id="board" width="400" height="200" style="display:block;margin:40px;border:1px solid #333"></canvas>
 <script>
@@ -212,6 +251,17 @@ export async function fixtureSite(t) {
     const html = (text, status = 200, headers = {}) => { response.writeHead(status, { 'content-type': 'text/html; charset=utf-8', ...headers }); response.end(text) }
     const cookie = Object.fromEntries((request.headers.cookie ?? '').split(';').filter(Boolean).map(part => part.trim().split('=')))
     switch (url.pathname) {
+      case '/input-evidence':
+        return html(page('Input evidence', `<h1>Input evidence</h1>
+<label for="cm">Commit</label><input id="cm">
+<label for="flt">Digits only</label><input id="flt">
+<div id="otp"><input maxlength="1" aria-label="Digit 1"><input maxlength="1" aria-label="Digit 2"><input maxlength="1" aria-label="Digit 3"><input maxlength="1" aria-label="Digit 4"></div>
+<label for="solo">Solo code</label><input id="solo" maxlength="1">
+<script>
+  window.evlog = []
+  for (const name of ['input', 'change', 'focusout', 'blur']) cm.addEventListener(name, () => window.evlog.push(name))
+  flt.addEventListener('input', () => { const v = flt.value.replace(/[^0-9]/g, ''); if (v !== flt.value) flt.value = v })
+</script>`))
       case '/form':
         if (request.method === 'POST') {
           const fields = Object.fromEntries(new URLSearchParams(body.toString()))
@@ -289,11 +339,14 @@ export async function fixtureSite(t) {
         response.writeHead(302, { location: '/app', 'set-cookie': `session=${token}; Path=/; HttpOnly` })
         return response.end()
       }
+      case '/overlay-type': return html(OVERLAY_TYPE)
       case '/scroll-click': return html(SCROLL_CLICK)
       case '/replace-on-scroll': return html(REPLACE_ON_SCROLL)
       case '/ambiguous':
         return html(AMBIGUOUS)
       case '/shadow': return html(SHADOW)
+      case '/root-order': return html(ROOT_ORDER)
+      case '/named-matches': return html(NAMED_MATCHES)
       case '/canvas': return html(CANVAS)
       case '/report.txt': {
         response.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="report.txt"' })

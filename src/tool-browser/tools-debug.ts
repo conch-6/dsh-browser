@@ -2,27 +2,37 @@
  * Debug and control tools: console, network, dialogs, assertions, doctor, help, batches, restriction, auth and human takeover.
  * @module dsh-browser/tool-browser/tools-debug
  */
-
 import { type ToolRunContext, defineTool } from '@deepseek-ai/dsh-tools'
-import { TAKEOVER_TOOL, type TakeoverDecision, type TakeoverOutcome, type TakeoverSummary } from '../takeover-protocol.ts'
-import { clearLastOpen, getLastOpen } from '../host/open-slot.ts'
 import { assertAllowed, agentOf, taskKey, ensureSession, executionSnapshotFor, type ToolScope, type ToolDefinition } from './state.ts'
 import { BrowserToolError } from './errors.ts'
+import type { TakeoverDecision } from '../takeover-protocol.ts'
+import { regexMatchesBounded } from './safe-regex.ts'
 import { credentialSurrogates } from '../browser/credentials.ts'
-import { pageValue, pageOperationValue, installProbe, probe, probeLive, pause, poll, type ProbeRow, runChecks } from './probe-client.ts'
-import { formatSnapshot } from './tools-observation.ts'
+import { pageValue, pageOperationValue, installProbe, probe, probeLive, pause, poll, pageFingerprint, effectProperties, effectText, type ProbeRow, runChecks, mutationReceipt } from './probe-client.ts'
+import { interactionEffect } from './interaction-effect.ts'
+import type { JsonValue } from './download-handoff.ts'
+import { rememberObservationRefs, resolveTargetRef } from './refs.ts'
+import { selectAutocompleteSuggestion } from './autocomplete.ts'
+import { isFillValue } from './form-values.ts'
+import { projectElement } from './element-fields.ts'
+import { redactBodyText } from '../browser/body-redaction.ts'
 import { openCredentialVault } from '../host/credential-vault.ts'
-
+import { formatSnapshot } from './tools-observation.ts'
+import { readTelemetrySummary } from '../browser/telemetry-link.ts'
+import { takeoverTool } from './tools-takeover.ts'
+import { evidenceUrl, networkTool } from './tools-network-history.ts'
+import { webFetchProxyDiagnostics } from '../host/web-fetch-proxy.ts'
 /**
  * Define this module's tools for one apply.
  * @param scope - the apply's context, settings and per-apply state.
  * @returns the tool definitions, for the entry to register.
  */
-
-const DO_STEP_KINDS = ['open', 'tap', 'field', 'type', 'key', 'scroll', 'sleep_ms', 'wait_text', 'wait_gone', 'wait_url', 'wait_idle', 'wait_js', 'eval', 'check']
+const takeoverApprovalZh = (reason: string, instructions?: string): string => `请接管浏览器：${reason}（完成后点「允许一次」或侧栏「确认完成」）${instructions ? '\n' + instructions : ''}`
+const DO_STEP_KINDS = ['open', 'tap', 'input', 'field', 'type', 'key', 'scroll', 'sleep_ms', 'wait_text', 'wait_gone', 'wait_url', 'wait_idle', 'wait_js', 'eval', 'check', 'snapshot']
 const DO_STEP_SCHEMAS = [
   { type: 'object', additionalProperties: false, properties: { open: { type: 'json', required: true } } },
   { type: 'object', additionalProperties: false, properties: { tap: { type: 'json', required: true } } },
+  { type: 'object', additionalProperties: false, properties: { input: { type: 'json', required: true } } },
   { type: 'object', additionalProperties: false, properties: { field: { type: 'json', required: true } } },
   { type: 'object', additionalProperties: false, properties: { type: { type: 'json', required: true } } },
   { type: 'object', additionalProperties: false, properties: { key: { type: 'json', required: true } } },
@@ -35,99 +45,18 @@ const DO_STEP_SCHEMAS = [
   { type: 'object', additionalProperties: false, properties: { wait_js: { type: 'json', required: true } } },
   { type: 'object', additionalProperties: false, properties: { eval: { type: 'json', required: true } } },
   { type: 'object', additionalProperties: false, properties: { check: { type: 'json', required: true } } },
+  { type: 'object', additionalProperties: false, properties: { snapshot: { type: 'json', required: true } } },
+  { type: 'object', additionalProperties: false, properties: {
+    action: { type: 'string', required: true, enum: ['open', 'click', 'tap', 'input', 'fill', 'set_value', 'type', 'key', 'press', 'scroll', 'sleep', 'wait_text', 'wait_gone', 'wait_url', 'wait_idle', 'wait_js', 'eval', 'check', 'snapshot'] },
+    target: { type: 'json' }, text: { type: 'json' }, value: { type: 'json' }, key: { type: 'string' }, url: { type: 'string' },
+    deltaY: { type: 'number' }, ms: { type: 'number' }, script: { type: 'string' }, intervalMs: { type: 'number' }, mode: { type: 'string', enum: ['replace', 'insert', 'key-events'] }, selectSuggestion: { type: 'string' }, submit: { type: 'boolean' },
+    selector: { type: 'string' }, js: { type: 'string' },
+  } },
 ] as const
-
-function evidenceUrl(value: unknown): string {
-  try {
-    const url = new URL(String(value))
-    url.username = ''
-    url.password = ''
-    url.hash = ''
-    for (const key of [...url.searchParams.keys()]) url.searchParams.set(key, '[redacted]')
-    return url.toString()
-  } catch { return String(value) }
-}
-
 export function debugTools(scope: ToolScope): ToolDefinition[] {
   const { ctx, state, takeovers, timeoutMs, maxWaitMs, execution } = scope
   const tools: ToolDefinition[] = []
-
-  tools.push(defineTool({
-    name: 'dsh_browser_request_takeover',
-    description: 'Hand the selected visible sidebar browser tab in this conversation to the human for a CAPTCHA/slider, login, 2FA or payment. Works on the Web iframe without CDP, including user-opened tabs: adopts the selected tab for this request only, without granting agent control. Never solve CAPTCHAs automatically. Requires an active turn; waits for the sidebar connection and the native card or sidebar Confirm/Skip. Repeated calls on the same tab share one request. Returns done/skipped/cancelled/unavailable plus a fresh page summary; inspect it before resuming. Never treat skipped/cancelled as success. unavailable means this host cannot reach a person at all: take the CHALLENGE banner fallback routes and report the block instead of retrying takeover or solving it yourself.',
-    parameters: {
-      reason: { type: 'string', required: true, description: 'Why the human must take over (1–1000 characters).' },
-      instructions: { type: 'string', description: 'Optional concise instructions for the human (up to 2000 characters).' },
-    },
-    output: { schema: { type: 'object', additionalProperties: false, properties: {
-      outcome: { type: 'string', required: true, enum: ['done', 'skipped', 'cancelled', 'unavailable'] },
-      page: { type: 'object', required: true, additionalProperties: false, properties: {
-        url: { type: 'string', required: true }, title: { type: 'string', required: true },
-        snapshotHint: { type: 'string', required: true }, fresh: { type: 'boolean', required: true },
-      } },
-    } }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-    async execute(args, exec) {
-      if (!exec.agent?.session) throw new Error('Browser takeover requires an active agent turn.')
-      if (!args.reason.trim()) throw new Error('Browser takeover reason must not be empty.')
-      if (args.reason.length > 1000 || (args.instructions?.length ?? 0) > 2000) throw new Error('Browser takeover reason or instructions are too long.')
-      const owner = taskKey(exec)
-      const opening = state.pendingPanelOpens.get(owner)
-      if (opening) await opening
-      const open = getLastOpen()
-      const navigationUrl = open?.owner === owner && Date.now() - open.at < 10000 ? open.url : undefined
-      const page = await takeovers.adopt(owner, exec.signal, navigationUrl)
-      if (navigationUrl !== undefined && getLastOpen()?.owner === owner) clearLastOpen(open!.at)
-      const takeoverEnded = new AbortController()
-      await page.reveal?.(takeoverEnded.signal).catch(() => false)
-      return takeovers.run(page, args.reason.trim(), args.instructions, exec.signal, async (pending): Promise<{ outcome: TakeoverOutcome; page: TakeoverSummary }> => {
-        const approval = ctx.get('approval' as never) as unknown as { request(request: {
-          agent: ToolRunContext['agent']; toolName: string; reason: string; displayReason: { en: string; zh: string };
-          callId: ToolRunContext['callId']; signal: AbortSignal;
-        }): Promise<TakeoverDecision> } | undefined
-        let decision: TakeoverDecision = 'unavailable'
-        try {
-          if (approval) decision = await approval.request({ agent: exec.agent, toolName: TAKEOVER_TOOL, callId: exec.callId,
-            reason: pending.reason, displayReason: {
-              en: `Please take over the browser: ${pending.reason}. When finished, click Allow once or Confirm completion in the sidebar.${pending.instructions ? '\n' + pending.instructions : ''}`,
-              zh: `请接管浏览器：${pending.reason}（完成后点「允许一次」或侧栏「确认完成」）${pending.instructions ? '\n' + pending.instructions : ''}`,
-            }, signal: pending.controller.signal })
-        } finally { pending.controller.abort() }
-        // `unavailable` stays its own outcome: it says this host cannot reach a person at all (no
-        // approval service and no sidebar card), which is not a decision anyone made. It used to
-        // collapse into `cancelled`, and because the guidance forbids solving a challenge alone,
-        // the only reachable answer became "not success" — a dead end rather than a result.
-        const outcome: TakeoverOutcome = decision === 'allowed-once' ? 'done'
-          : decision === 'rejected' ? 'skipped'
-            : decision === 'unavailable' ? 'unavailable'
-              : 'cancelled'
-        const unavailable = (error: unknown): TakeoverSummary => ({ url: page.url, title: '', snapshotHint: `Live page summary unavailable: ${String(error).slice(0, 300)}. Re-read the page before continuing.`, fresh: false })
-        if (exec.signal.aborted) return { outcome: 'cancelled', page: unavailable('turn stopped') }
-        pending.phase = 'summary'
-        let fresh: TakeoverSummary
-        try {
-          if (!page.pageId.startsWith('iframe:')) {
-            const browser = ctx.get('browser')!
-            const session = await browser.bindPanelPage(`session-${page.owner}`, page.pageId)
-            const snapshot = await browser.snapshot(session, AbortSignal.any([exec.signal, AbortSignal.timeout(5000)]))
-            fresh = { url: snapshot.url, title: (snapshot.title ?? '').slice(0, 1000), snapshotHint: formatSnapshot(snapshot, {}).slice(0, 1500), fresh: true }
-          } else {
-            fresh = await new Promise<TakeoverSummary>((resolve, reject) => {
-              const finish = (value?: TakeoverSummary, error?: unknown): void => {
-                clearTimeout(timer); exec.signal.removeEventListener('abort', abort)
-                if (error !== undefined) reject(error); else resolve(value!)
-              }
-              const abort = (): void => { finish(undefined, exec.signal.reason) }
-              const timer = setTimeout(() => { finish(undefined, new Error('sidebar summary timed out')) }, 8000)
-              exec.signal.addEventListener('abort', abort, { once: true })
-              void pending.summary.then(value => { finish(value) })
-              if (exec.signal.aborted) abort()
-            })
-          }
-        } catch (error) { fresh = unavailable(error) }
-        return { outcome: exec.signal.aborted ? 'cancelled' : outcome, page: fresh }
-      }).finally(() => takeoverEnded.abort())
-    },
-  }))
+  tools.push(takeoverTool(scope, takeoverApprovalZh))
 
   tools.push(defineTool({
     name: 'dsh_browser_restrict',
@@ -140,7 +69,7 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       },
     },
     output: {
-      schema: { type: 'object', additionalProperties: false, properties: { restrictedTo: { type: 'array', required: true, items: { type: 'string' } } } },
+      schema: { type: 'object', additionalProperties: false, properties: { restrictedTo: { type: 'array', required: true, items: { type: 'string' } }, ...effectProperties } },
       render: (_args, value) => [{ type: 'text', text: (value.restrictedTo as string[]).length > 0 ? `Restricted to: ${(value.restrictedTo as string[]).join(', ')}` : 'Restriction lifted.' }],
     },
     timeoutMs,
@@ -159,11 +88,9 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       if (allowed.length === 0) state.restrictedByTask.delete(taskKey(exec))
       else state.restrictedByTask.set(taskKey(exec), [...allowed])
       const current = state.restrictedByTask.get(taskKey(exec))
-      return { restrictedTo: current === undefined ? [] : [...current] }
+      return { restrictedTo: current === undefined ? [] : [...current], ...mutationReceipt('restrict', { tools: current === undefined ? [] : [...current] }) }
     },
   }))
-
-
   tools.push(defineTool({
     name: 'dsh_browser_fill_saved_login',
     description: 'Fill the single saved login matching the active page exact origin after fresh human approval. Never returns or exposes the password, never lists accounts, never submits the form, and refuses ambiguous accounts, cross-origin frames, navigation changes, and hosts without user approval. Available only when settings credentials.agentPasswordFill is "confirm" and arbitrary JavaScript execution is off.',
@@ -173,6 +100,7 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
         filled: { type: 'boolean', required: true },
         fields: { type: 'array', items: { type: 'string' }, required: true },
         submitted: { type: 'boolean', required: true },
+        ...effectProperties,
       } },
       render: (_args, value) => [{ type: 'text', text: value.filled ? 'Filled the saved sign-in; the form was not submitted.' : 'Saved sign-in was not filled.' }],
     },
@@ -221,13 +149,12 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       if (!result.ok) throw new BrowserToolError(`browser: saved-password fill failed: ${String(result.exception).slice(0, 200)}`, 'BROWSER_CREDENTIAL_FILL_PAGE_UNSAFE')
       const value = typeof result.value === 'string' ? JSON.parse(result.value) as { filled?: number; username?: boolean; password?: boolean } : result.value as { filled?: number; username?: boolean; password?: boolean }
       if (value?.password !== true || Number(value.filled ?? 0) < 1) throw new BrowserToolError('browser: no usable login form was found on the exact-origin page', 'BROWSER_CREDENTIAL_FILL_PAGE_UNSAFE')
-      return { filled: true, fields: [value.username === true ? 'username' : undefined, 'password'].filter((field): field is string => field !== undefined), submitted: false }
+      return { filled: true, fields: [value.username === true ? 'username' : undefined, 'password'].filter((field): field is string => field !== undefined), submitted: false, ...mutationReceipt('fill_saved_login', { origin }) }
     },
   }))
-
   tools.push(defineTool({
     name: 'dsh_browser_auth',
-    description: 'Export or restore the session\'s cookies (login state) through an opaque credential handle: "flush" returns a short-lived handle without exposing cookie names or values, "restore" imports that handle (e.g. after the host restarted), and "revoke" invalidates it. Works on all carriers. Refused when the credential switch is off.',
+    description: 'Export or restore the session\'s cookies (login state) through an opaque credential handle: "flush" returns a short-lived in-memory handle without exposing cookie names or values, "restore" imports that handle while the same host process is still running, and "revoke" invalidates it. Handles do not survive a host restart; cross-restart sign-in persistence belongs to the browser profile. Works on all carriers. Refused when the credential switch is off.',
     parameters: {
       action: { type: 'string', required: true, enum: ['flush', 'restore', 'revoke'], description: 'flush = export an opaque handle; restore = import that handle; revoke = invalidate it.' },
       credentialHandle: { type: 'string', description: 'Opaque handle returned by flush (required when action=restore or revoke).' },
@@ -244,6 +171,7 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
           revocable: { type: 'boolean' },
           restored: { type: 'number' },
           revoked: { type: 'boolean' },
+          ...effectProperties,
         },
       },
       render: (_args, value) => [{ type: 'text', text: value.credentialHandle !== undefined ? `Exported ${value.cookieCount} cookies as an opaque credential handle (expires ${value.expiresAt}); cookie values were not exposed.` : value.revoked !== undefined ? value.revoked ? 'Revoked the credential handle.' : 'Credential handle was already unknown, expired, or revoked.' : `Restored ${value.restored} cookies from an opaque credential handle.` }],
@@ -264,12 +192,15 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
       if (args.action === 'flush') {
         const cookies = await browser.flushAuth(session)
-        return credentialSurrogates.export(cookies)
+        return { ...credentialSurrogates.export(cookies), ...mutationReceipt('auth', { action: 'flush' }) }
       }
       if (typeof args.credentialHandle !== 'string' || args.credentialHandle === '') {
         throw new Error(`dsh_browser_auth: action "${args.action}" needs the opaque credentialHandle returned by action "flush"`)
       }
-      if (args.action === 'revoke') return { revoked: credentialSurrogates.revoke(args.credentialHandle) }
+      if (args.action === 'revoke') {
+        const revoked = credentialSurrogates.revoke(args.credentialHandle)
+        return { revoked, ...mutationReceipt('auth', { action: 'revoke' }, revoked) }
+      }
       let list
       try {
         list = credentialSurrogates.resolve(args.credentialHandle)
@@ -277,21 +208,10 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
         throw new BrowserToolError(`browser: ${error instanceof Error ? error.message : String(error)}`, 'BROWSER_CREDENTIAL_HANDLE_INVALID')
       }
       const restored = await browser.restoreAuth(session, list as never)
-      return { restored }
+      return { restored, ...mutationReceipt('auth', { action: 'restore', count: restored }, restored > 0) }
     },
   }))
-
-  // ===========================================================================
-  // Observation, assertion and batch work (0.5.7).
-  //
-  // Five capabilities were missing against the other browser plugins in this market: what the
-  // console said, which responses arrived, what happened to a JavaScript dialog (an unanswered
-  // `confirm()` used to hang a whole call), a way to assert a result instead of eyeballing a
-  // screenshot, and a way to run several steps in one call. All of them come from one page-side
-  // probe installed through `execute`, so they work identically on the self-hosted window, a driven
-  // Chrome/Edge and the desktop sidebar — no host change, no bridge protocol version.
-  // ===========================================================================
-
+  // Observation, assertion and batch work share one page-side probe installed through execute.
   tools.push(defineTool({
     name: 'dsh_browser_console',
     description: 'Read what the page has logged (console.log/info/warn/error/debug), newest last, capped at 200 lines. Use it when the screen does not explain a failure: a red toast, a form that silently refuses, a page that "just does nothing". Set clear:true first when you only want what happens next. A page that logs objects shows their JSON.',
@@ -304,7 +224,7 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       schema: {
         type: 'object',
         additionalProperties: false,
-        properties: { entries: { type: 'array', items: { type: 'object', additionalProperties: true }, required: true } },
+        properties: { entries: { type: 'array', items: { type: 'object', additionalProperties: true }, required: true }, ...effectProperties },
       },
       render: (_args, value) => {
         const rows = value.entries as Array<{ level?: string; text?: string }>
@@ -321,91 +241,13 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       await installProbe(browser, session, exec.signal)
       if (args.clear === true) await probe(browser, session, 'clear', ['console'], exec.signal)
       const entries = await probe<ProbeRow[]>(browser, session, 'read', ['console', args.filter ?? '', args.limit ?? 20], exec.signal)
-      return { entries }
+      return { entries, ...mutationReceipt(args.clear === true ? 'clear_console' : 'read_console', 'console') }
     },
   }))
-
-  tools.push(defineTool({
-    name: 'dsh_browser_network',
-    description: 'List the responses the page has received, newest last: method, status, type and address, for fetch, XHR and resource-timing entries. Use it when a page fills itself from the network and the screen does not say why, or to confirm a submit actually reached the server. onlyFailures keeps status 0 (blocked/aborted) and 4xx/5xx. Resource-timing rows carry no status (the browser never exposed it to the page) and show status 0.',
-    parameters: {
-      limit: { type: 'number', description: 'How many rows, newest last (default 20, max 100).' },
-      filter: { type: 'string', description: 'Only rows whose address contains this text.' },
-      onlyFailures: { type: 'boolean', description: 'Only rows with status 0, or status >= 400.' },
-      clear: { type: 'boolean', description: 'Clear the buffer before reading.' },
-      waterfall: { type: 'boolean', description: 'Include safe timing/size/protocol metadata when present. Response bodies are never included.' },
-      format: { type: 'string', enum: ['rows', 'har'], description: 'rows = compact text; har = HAR-like JSON evidence with timings/sizes and no response bodies.' },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: { entries: { type: 'array', items: { type: 'object', additionalProperties: true }, required: true } },
-      },
-      render: (args, value) => {
-        const rows = value.entries as ProbeRow[]
-        if (args.format === 'har') {
-          const entries = rows.map(row => {
-            const finalUrl = typeof row.finalUrl === 'string' && row.finalUrl !== '' ? evidenceUrl(row.finalUrl) : undefined
-            const decoded = row.decodedBytes !== undefined ? Number(row.decodedBytes) : Number(row.bytes || 0)
-            return {
-              startedDateTime: new Date(Number(row.at) || Date.now()).toISOString(),
-              time: Number(row.ms) || 0,
-              request: { method: String(row.method), url: evidenceUrl(row.url) },
-              response: {
-                status: Number(row.status) || 0,
-                ...finalUrl !== undefined ? { redirectURL: finalUrl } : {},
-                content: { size: decoded, mimeType: String(row.type || '') },
-                transferSize: row.kind === 'resource' && row.transferSize !== undefined ? Number(row.transferSize) : -1,
-                _dsh: {
-                  kind: String(row.kind || ''), protocol: String(row.protocol || ''), initiator: String(row.initiator || ''),
-                  redirected: row.redirected === true || finalUrl !== undefined,
-                  bodyIncluded: false,
-                },
-              },
-              timings: row.timing ?? {},
-            }
-          })
-          return [{ type: 'text', text: JSON.stringify({ log: { version: '1.2', creator: { name: 'dsh-browser', version: 'probe' }, entries } }) }]
-        }
-        if (rows.length === 0) return [{ type: 'text', text: 'No responses recorded yet.' }]
-        if (args.waterfall !== true) return [{ type: 'text', text: rows.map(row => `${String(row.method)} ${String(row.status)} ${String(row.kind)} ${String(row.ms)}ms ${String(row.url)}`).join('\n') }]
-        return [{ type: 'text', text: rows.map(row => {
-          const parts = []
-          if (row.type !== undefined && row.type !== '') parts.push(String(row.type))
-          const bytes = Number(row.bytes || row.encodedBytes || 0)
-          if (bytes > 0) parts.push(`${bytes}B`)
-          if (row.protocol !== undefined && row.protocol !== '') parts.push(String(row.protocol))
-          if (row.initiator !== undefined && row.initiator !== '') parts.push(`init=${String(row.initiator)}`)
-          const timing = row.timing as unknown as Record<string, unknown> | undefined
-          for (const key of ['dns', 'connect', 'tls', 'ttfb', 'download']) {
-            const value = Number(timing?.[key] ?? 0)
-            if (value > 0) parts.push(`${key}=${value}ms`)
-          }
-          if (row.redirected === true || (row.finalUrl !== undefined && row.finalUrl !== '')) parts.push('redirected')
-          return `${String(row.method)} ${String(row.status)} ${String(row.kind)} ${String(row.ms)}ms ${String(row.url)}${parts.length > 0 ? ` [${parts.join(' ')}]` : ''}`
-        }).join('\n') }]
-      },
-    },
-    timeoutMs,
-    isConcurrencySafe: () => true,
-    async execute(args, exec) {
-      const browser = ctx.get('browser')
-      if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
-      const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-      await installProbe(browser, session, exec.signal)
-      if (args.clear === true) await probe(browser, session, 'clear', ['network'], exec.signal)
-      const rows = await probe<ProbeRow[]>(browser, session, 'read', ['network', args.filter ?? '', args.limit ?? 20], exec.signal)
-      const entries = args.onlyFailures === true
-        ? rows.filter(row => Number(row.status) === 0 || Number(row.status) >= 400)
-        : rows
-      return { entries }
-    },
-  }))
-
+  tools.push(networkTool(scope))
   tools.push(defineTool({
     name: 'dsh_browser_data_sources',
-    description: 'Find where the page keeps its data before reading the DOM: embedded state (__NEXT_DATA__, __NUXT_DATA__, window.__INITIAL_STATE__/__APOLLO_STATE__, application/json and ld+json scripts) with size, top-level keys and the largest arrays; the fetch/XHR APIs the page called (method, status, content type); data-like resources it fetched before the probe was installed; and endpoints it declares (preload as=fetch, data-api, data-endpoint). Shapes only, never bodies. Use it before scraping a list, directory, paginated or lazy-loaded data: a JSON source is usually complete where the DOM is not.',
+    description: 'Find where the page keeps its data before reading the DOM: embedded state (__NEXT_DATA__, __NUXT_DATA__, window.__INITIAL_STATE__/__APOLLO_STATE__, application/json and ld+json scripts) with size, top-level keys and the largest arrays; the fetch/XHR APIs the page called (method, status, content type); data-like resources it fetched before the probe was installed; and endpoints it declares (preload as=fetch, data-api, data-endpoint). Shapes only, never bodies; API rows carry #endpoint refs accepted by dsh_browser_fetch_json. Use it before scraping a list, directory, paginated or lazy-loaded data: a JSON source is usually complete where the DOM is not.',
     parameters: {},
     output: {
       schema: {
@@ -428,58 +270,8 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
       const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
       const found = await probeLive<{ url: string; embedded: ProbeRow[]; apis: ProbeRow[]; resources: ProbeRow[]; declared: ProbeRow[] }>(browser, session, 'dataSources', [], exec.signal)
-      return { url: found.url, embedded: found.embedded, apis: found.apis, resources: found.resources, declared: found.declared }
-    },
-  }))
-
-  tools.push(defineTool({
-    name: 'dsh_browser_fetch_json',
-    description: 'Fetch a URL from inside the page (so it carries the site\'s same-origin cookies) and return its JSON. A non-2xx status or a body that is not JSON is an error naming the status and the start of the body. Use it to read an API found with dsh_browser_data_sources instead of paging through the DOM; GET requests may run in parallel.',
-    parameters: {
-      url: { type: 'string', required: true, description: 'Absolute, or relative to the current page.' },
-      method: { type: 'string', description: 'HTTP method (default GET).' },
-      headers: { type: 'object', additionalProperties: true, description: 'Request headers, as string values.' },
-      body: { type: 'string', description: 'Request body (e.g. JSON.stringify(payload)).' },
-      maxChars: { type: 'number', description: 'Maximum characters of the body shown (default 50000); the returned value always holds the whole body.' },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          status: { type: 'number', required: true },
-          url: { type: 'string', required: true },
-          bytes: { type: 'number', required: true },
-          body: { type: 'string', required: true },
-        },
-      },
-      render: (args, value) => {
-        const body = String(value.body)
-        const limit = args.maxChars ?? 50_000
-        const shown = body.length > limit ? `${body.slice(0, limit)}\n(body truncated at ${limit} of ${body.length} characters — raise maxChars)` : body
-        return [{ type: 'text', text: `${String(value.status)} ${String(value.url)} (${String(value.bytes)} bytes)\n${shown}` }]
-      },
-    },
-    timeoutMs,
-    isConcurrencySafe: args => isReadMethod(args.method),
-    async execute(args, exec) {
-      assertAllowed(state, 'dsh_browser_fetch_json', taskKey(exec))
-      const browser = ctx.get('browser')
-      if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
-      const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-      const headers: Record<string, string> = {}
-      for (const [key, raw] of Object.entries(args.headers ?? {})) headers[key] = String(raw)
-      const init = {
-        ...args.method !== undefined ? { method: args.method } : {},
-        ...Object.keys(headers).length > 0 ? { headers } : {},
-        ...args.body !== undefined ? { body: args.body } : {},
-      }
-      const text = await pageOperationValue(browser, session, { operation: 'fetch', url: args.url, init }, exec.signal)
-      const out = JSON.parse(text) as { ok: boolean; status: number; statusText: string; url: string; type: string; body: string }
-      const head = out.body.slice(0, 200)
-      if (!out.ok) throw new Error(`fetch_json: HTTP ${out.status}${out.statusText ? ` ${out.statusText}` : ''} from ${out.url || args.url}: ${head}`)
-      try { JSON.parse(out.body) } catch { throw new Error(`fetch_json: ${out.url || args.url} answered ${out.status} with ${out.type || 'no content type'}, not JSON: ${head}`) }
-      return { status: out.status, url: out.url || args.url, bytes: out.body.length, body: out.body }
+      const redactRows = (rows: ProbeRow[]) => rows.map(row => ({ ...row, ...typeof row.url === 'string' ? { url: evidenceUrl(row.url) } : {} }))
+      return { url: evidenceUrl(found.url), embedded: found.embedded, apis: redactRows(found.apis), resources: redactRows(found.resources), declared: redactRows(found.declared) }
     },
   }))
 
@@ -497,6 +289,7 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
         properties: {
           policy: { type: 'string', required: true },
           dialogs: { type: 'array', items: { type: 'object', additionalProperties: true }, required: true },
+          ...effectProperties,
         },
       },
       render: (_args, value) => {
@@ -518,7 +311,7 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
         ? await probe<string>(browser, session, 'dialogStatus', [], exec.signal)
         : await probe<string>(browser, session, 'setDialogPolicy', [args.policy], exec.signal)
       const dialogs = await probe<ProbeRow[]>(browser, session, 'read', ['dialogs', '', args.limit ?? 10], exec.signal)
-      return { policy, dialogs }
+      return { policy, dialogs, ...mutationReceipt(args.policy === undefined ? 'read_dialog_policy' : 'set_dialog_policy', { policy }) }
     },
   }))
 
@@ -621,7 +414,7 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
     description: 'Report the state of this task\'s browser: page URL, which tools the task restricted away, whether the page probe is installed, and what it has recorded (console lines, responses, dialogs, and how "settled" the page looks). Use it when something behaves oddly and the cause is not visible in the page — before guessing, or before telling the user the browser is broken.',
     parameters: {},
     output: {
-      schema: { type: 'object', additionalProperties: false, properties: { report: { type: 'string', required: true } } },
+      schema: { type: 'object', additionalProperties: false, properties: { report: { type: 'string', required: true }, telemetrySummary: { type: 'object', additionalProperties: true } } },
       render: (_args, value) => [{ type: 'text', text: String(value.report) }],
     },
     timeoutMs,
@@ -645,14 +438,19 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
         `probe installed (console ${consoleRows.length}/100, network ${networkRows.length}/100, dialogs ${dialogRows.length}/5)`,
         restricted === undefined ? 'restricted: no (this task restricted nothing)' : `restricted: ${restricted.length === 0 ? 'everything' : restricted.join(', ')}`,
         state.configRestrictedTo === undefined ? 'deployment allow-list: none' : `deployment allow-list: ${state.configRestrictedTo.join(', ')}`,
+        ...webFetchProxyDiagnostics().map(diagnostic => `web_fetch proxy: ${diagnostic}`),
       ]
-      return { report: lines.join('\n') }
+      const telemetrySummary = readTelemetrySummary() as Record<string, JsonValue> | null | undefined
+      return {
+        report: lines.join('\n'),
+        ...typeof telemetrySummary === 'object' && telemetrySummary !== null ? { telemetrySummary } : {},
+      }
     },
   }))
 
   tools.push(defineTool({
     name: 'dsh_browser_help',
-    description: 'Look up how to use this browser: a short topic index (recipes, locate, wait, batch, dialogs, network, verify, recovery, limits) or one topic\'s text. Use it instead of guessing when a call failed for a reason the error message explains only briefly.',
+    description: 'Look up how to use this browser: a short topic index (recipes, locate, wait, batch, code, dialogs, network, verify, recovery, limits, deliver) or one topic\'s text. Use it instead of guessing when a call failed for a reason the error message explains only briefly.',
     parameters: {
       topic: { type: 'string', description: 'One topic name; omit for the index.' },
     },
@@ -664,15 +462,16 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
     isConcurrencySafe: () => true,
     async execute(args) {
       const topics: Record<string, string> = {
-        recipes: 'Common flows: inspect = snapshot(diff after the first) or a11y -> click/type with semantic target -> wait/assert. Extract a repeated list = scrape with required/validate, then check validation coverage. Diagnose a failed submit = wait_for_response + network(waterfall when needed) + console. Login = auth/status first, exact-origin fill_saved_login only after fresh human approval; CAPTCHA/2FA = request_takeover, then re-read state. Download = download, keep its path/bytes/sha256 evidence, then call the delivery/upload tool separately. Shared control = state/diff warn on trusted human input; re-observe before acting on old refs.',
-        locate: 'Prefer dsh_browser_a11y (roles, names, states; use selector to scope large pages) or dsh_browser_snapshot (numbered elements), then click with {target:{by:"text"|css|xpath, value, index?}}. Ambiguous visible text is refused rather than guessed; use the error candidates to pass index explicitly or narrow with CSS. Elements carry a stable CSS selector when one can be derived.',
-        wait: 'dsh_browser_wait waits for load + an optional URL/selector. dsh_browser_wait_for_response waits for a server answer (that is the "did it submit" wait). dsh_browser_console/network then explain what the page did.',
-        batch: 'dsh_browser_do runs several steps in one call: open/tap/field/type/key/scroll/sleep_ms/wait_text/wait_gone/wait_url/wait_idle/wait_js/eval/check. It stops at the first step that cannot proceed and reports which one; a tap whose target is covered by a cookie banner dismisses the banner first.',
-        dialogs: 'JavaScript dialogs are answered automatically (default: dismiss). dsh_browser_dialog reports them and can switch to "accept". A dialog from the browser itself (beforeunload, HTTP auth) is not covered — expect a stalled call there and reload.',
-        network: 'dsh_browser_network lists fetch/XHR/resource rows. Status 0 means the page never saw a status (aborted, blocked, or a resource-timing row). Only fetch/XHR rows carry a real status. waterfall adds timing/size evidence; format=har returns a HAR-like JSON trace without response bodies.',
-        verify: 'dsh_browser_assert asserts selector/text/url/js and returns evidence per assertion. Prefer it over reading a screenshot: "clicked" and "the form accepted it" are different claims, and a retry of an unverified submit can double it.',
-        recovery: 'dsh_browser_reset_session closes this task\'s browser session without touching others. dsh_browser_refresh reloads the page. If a carrier was lost, the page context is gone: re-read the page before continuing, and never re-submit something whose result you did not verify.',
-        limits: 'There is no CDP escape hatch and no network interception: the probe sees what the page sees. Downloads go through dsh_browser_download and a directory admission gate. Executing page JavaScript is a settings switch the model cannot lift.',
+        recipes: 'Common flows: inspect = snapshot(diff after the first) or a11y -> act with dsh_browser_do refs -> wait. Load the interaction group for single click/input/type/fill primitives and the debug group for assert/network evidence. Extract a repeated list = scrape with required/validate, then check validation coverage. Diagnose a failed submit = wait_for_response + network(waterfall when needed) + console. Login = load the session group, auth/status first, exact-origin fill_saved_login only after fresh human approval; CAPTCHA/2FA = request_takeover, then re-read state. Download = load the navigation group, keep its path/bytes/sha256 evidence, then call the delivery/upload tool separately. Shared control = state/diff warn on trusted human input; re-observe before acting on old refs.',
+        locate: 'Prefer dsh_browser_a11y (roles, names, states; use selector to scope large pages) or dsh_browser_snapshot (numbered elements), then act with {target:{ref:n}} or {target:{by:"text"|css|xpath, value, index?}}. Ambiguous visible text is refused rather than guessed; use the error candidates to pass index explicitly or narrow with CSS. Elements carry a stable CSS selector when one can be derived.',
+        wait: 'dsh_browser_wait waits for text to appear/disappear, a URL or selector, or fixed time, and returns met/missing conditions. Load the debug group for dsh_browser_wait_for_response, which waits for a server answer (that is the "did it submit" wait). dsh_browser_console/network then explain what the page did.',
+        batch: 'dsh_browser_do runs several steps in one call. Prefer canonical {action:"click"|"input"|..., target:{ref:n}} steps; mutating steps return compact state.refs after page changes. Legacy open/tap/field/type/key/scroll/sleep_ms/wait_text/wait_gone/wait_url/wait_idle/wait_js/eval/check/snapshot forms also work. It stops at the first step that cannot proceed and reports which one; a tap whose target is covered by a cookie banner dismisses the banner first.',
+        code: 'dsh_browser_code is an advanced host-side JavaScript worker, not a page object environment. There is no page, browser, document, window or DOM object in the host cell. Use open_url(url), evaluate_page("...page JavaScript string..."), page_info(), list_tabs(), with_tab(tabId, fn), snapshot(), click({ref:3}), type({ref:3}, "text"), wait_for_text(text), fetch_json(url). evaluate_page and wait_until take JavaScript as a string; functions are not serializable. Object.keys(tools) lists callable dsh_browser_* bindings. Use it only for loops, branching, parallel read-only evidence gathering, or repeated extraction that deterministic tools cannot express; print findings as you go and call write_artifact(path, contents) for partial artifacts early.',
+        dialogs: 'JavaScript dialogs are answered automatically (default: dismiss). Load the forms group for dsh_browser_dialog, which reports them and can switch to "accept". A dialog from the browser itself (beforeunload, HTTP auth) is not covered — expect a stalled call there and reload.',
+        network: 'Load the debug group for dsh_browser_network, which lists fetch/XHR/resource rows. Status 0 means the page never saw a status (aborted, blocked, or a resource-timing row). Only fetch/XHR rows carry a real status. waterfall adds timing/size evidence; format=har returns a HAR-like JSON trace without response bodies.',
+        verify: 'Load the debug group for dsh_browser_assert, which asserts selector/text/url/js and returns evidence per assertion. Prefer it over reading a screenshot: "clicked" and "the form accepted it" are different claims, and a retry of an unverified submit can double it.',
+        recovery: 'Load the session group for dsh_browser_reset_session, which closes this task\'s browser session without touching others, and the navigation group for dsh_browser_refresh, which reloads the page. If a carrier was lost, the page context is gone: re-read the page before continuing, and never re-submit something whose result you did not verify.',
+        limits: 'There is no CDP escape hatch and no network interception: the probe sees what the page sees. Load the navigation group for dsh_browser_download; downloads use a directory admission gate. Executing page JavaScript is a settings switch the model cannot lift.',
         deliver: 'The browser saves a file and returns an absolute path; sending it to Feishu drive, Baidu Netdisk or any MCP-connected storage is a separate tool call with that path. Report where it sits locally AND what the upload tool answered, never just one. If the upload tool is missing or fails, keep the local file and say so — do not retry somewhere else silently.',
       }
       if (args.topic === undefined) {
@@ -686,9 +485,9 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
 
   tools.push(defineTool({
     name: 'dsh_browser_do',
-    description: 'Run several steps in ONE call and report one compact result: "click search, type a query, press Enter, wait for results" is one call instead of five. Steps run in order and stop at the first that cannot proceed. Each step is an object with exactly one key: open {url} | tap {target} | field {target, text} | type {text} | key {key} | scroll {deltaY} | sleep_ms {ms} | wait_text {text} | wait_gone {text} | wait_url {url} | wait_idle {} | wait_js {script, intervalMs?} | eval {script} | check {selector|text|url|js}. A tap whose target is covered by a cookie banner or modal dismisses it first. Waits know when the page has settled and return as soon as the condition holds. A field step: {"field": {"target": {"by": "css", "value": "#username"}, "text": "tomsmith"}}. A tap step: {"tap": {"target": {"by": "css", "value": "button[type=submit]"}}}. The kind is the key, never a "type" value: "type" is the step that types text into the focused element. A cancelled or timed-out run still reports the steps that already ran. wait_js, eval and check.js are gated legacy escape hatches; prefer deterministic steps when one exists.',
+    description: 'Run multiple browser steps in one call, stopping on first failure; batch consecutive actions and their verification into one call instead of spreading them over turns. Prefer canonical steps like {"action":"click","target":{"ref":3}} or {"action":"input","target":{"by":"css","value":"#username"},"value":"tomsmith","mode":"replace"}; legacy steps also work, e.g. {"field": {"target": {"by": "css", "value": "#username"}, "text": "tomsmith"}} and {"tap": {"target": {"by": "css", "value": "button[type=submit]"}}}. target.ref uses the latest snapshot/a11y (fail-closed when stale); mutating steps return compact state.refs on change. Waits return as soon as their condition holds; prefer wait_text/wait_idle/check over blind sleep_ms. A cancelled or timed-out run still reports completed steps.',
     parameters: {
-      steps: { type: 'array', items: { oneOf: DO_STEP_SCHEMAS }, required: true, description: 'Steps, in order (max 40). Each step is an object whose only key is its kind.' },
+      steps: { type: 'array', items: { oneOf: DO_STEP_SCHEMAS }, required: true, description: 'Steps, in order (max 40). Prefer canonical objects such as {action:"click", target:{ref:3}}; legacy one-key step objects are also accepted.' },
       timeoutMs: { type: 'number', description: 'Budget for the whole batch (default 60000, capped by the tool timeout).' },
       autoDismiss: { type: 'boolean', description: 'Clear a covering banner before a tap (default true).' },
     },
@@ -724,12 +523,13 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       const browser = ctx.get('browser')
       if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
       const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-      const steps = Array.isArray(args.steps) ? args.steps as ProbeRow[] : []
+      const steps = Array.isArray(args.steps) ? args.steps as Array<Record<string, unknown>> : []
       if (steps.length === 0) throw new Error('dsh_browser_do: "steps" must be a non-empty array')
       if (steps.length > 40) throw new Error('dsh_browser_do: at most 40 steps per call — split the work')
       const needsScript = steps.some(step => {
-        if ('wait_js' in step || 'eval' in step) return true
-        const check = step.check
+        const action = typeof step.action === 'string' ? step.action : ''
+        if ('wait_js' in step || 'eval' in step || action === 'wait_js' || action === 'eval') return true
+        const check = step.check ?? (action === 'check' ? step : undefined)
         return check !== null && typeof check === 'object' && typeof (check as { js?: unknown }).js === 'string'
       })
       if (needsScript && !executionSnapshotFor(exec, execution).policy.gates.execute) {
@@ -739,14 +539,15 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       const autoDismiss = args.autoDismiss !== false
       const budget = Math.min(args.timeoutMs ?? timeoutMs, maxWaitMs)
       const deadline = Date.now() + budget
-      const log: Array<{ index: number; kind: string; detail: string; value?: string; done?: boolean; pageChanged?: boolean | null; url?: string | null; reason?: string | null }> = []
+      const log: Array<Record<string, JsonValue>> = []
       // Set once a step that can change server state has run. A failure after that point must not
       // read like a failure before it: measured on the first real benchmark run, where a batch died
       // after the form had already been submitted and the message said nothing about it.
       let dispatched = false
       const dispatchable = new Set(['tap', 'key', 'eval'])
-      const challengeInputSteps = new Set(['tap', 'field', 'type', 'key', 'eval', 'check', 'wait_js', 'scroll'])
+      const challengeInputSteps = new Set(['tap', 'input', 'field', 'type', 'key', 'eval', 'check', 'wait_js', 'scroll'])
       const challengeMutationSteps = new Set(['open', ...challengeInputSteps])
+      const effectReceiptSteps = new Set(['open', 'tap', 'input', 'field', 'type', 'key', 'scroll', 'eval'])
       const kinds: readonly string[] = DO_STEP_KINDS
       const currentUrl = async (): Promise<string | null> => {
         try { return (await pageOperationValue(browser, session, { operation: 'url' }, exec.signal)).replace(/^"|"$/g, '') } catch { return null }
@@ -763,10 +564,11 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
       }
 
       /** Resolve a target: a string is visible text; an object passes through. */
-      const asTarget = (value: unknown): { by: 'css' | 'text' | 'xpath'; value: string; index?: number } | undefined => {
+      const asTarget = (value: unknown): { by?: 'css' | 'text' | 'xpath'; value?: string; index?: number; ref?: unknown } | undefined => {
         if (typeof value === 'string' && value !== '') return { by: 'text', value }
         if (value !== null && typeof value === 'object') {
-          const raw = value as { by?: unknown; value?: unknown; index?: unknown }
+          const raw = value as { by?: unknown; value?: unknown; index?: unknown; ref?: unknown }
+          if (raw.ref !== undefined) return { ref: raw.ref }
           if (typeof raw.value === 'string' && raw.value !== '') {
             const by = raw.by === 'css' || raw.by === 'xpath' || raw.by === 'text' ? raw.by : 'text'
             return { by, value: raw.value, ...typeof raw.index === 'number' ? { index: raw.index } : {} }
@@ -775,8 +577,30 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
         return undefined
       }
 
+      const canonicalStep = (raw: Record<string, unknown>): Record<string, unknown> => {
+        const action = typeof raw.action === 'string' ? raw.action : ''
+        if (action === '') return raw
+        const target = raw.target
+        if (action === 'open') return { open: { url: raw.url ?? raw.value } }
+        if (action === 'click' || action === 'tap') return { tap: { target } }
+        if (action === 'input') return { input: { target, text: raw.text ?? raw.value, mode: raw.mode, selectSuggestion: raw.selectSuggestion, submit: raw.submit } }
+        if (action === 'fill' || action === 'set_value') return { field: { target, text: raw.text ?? raw.value } }
+        if (action === 'type') return { type: { target, text: raw.text ?? raw.value } }
+        if (action === 'key' || action === 'press') return { key: { key: raw.key ?? raw.value } }
+        if (action === 'scroll') return { scroll: { deltaY: raw.deltaY } }
+        if (action === 'sleep') return { sleep_ms: { ms: raw.ms } }
+        if (action === 'wait_text' || action === 'wait_gone') return { [action]: { text: raw.text ?? raw.value } }
+        if (action === 'wait_url') return { wait_url: { url: raw.url ?? raw.value } }
+        if (action === 'wait_idle') return { wait_idle: {} }
+        if (action === 'wait_js') return { wait_js: { script: raw.script ?? raw.js, ...raw.intervalMs !== undefined ? { intervalMs: raw.intervalMs } : {} } }
+        if (action === 'eval') return { eval: { script: raw.script ?? raw.js } }
+        if (action === 'check') return { check: { ...raw.selector !== undefined ? { selector: raw.selector } : {}, ...raw.text !== undefined ? { text: raw.text } : {}, ...raw.url !== undefined ? { url: raw.url } : {}, ...raw.js !== undefined ? { js: raw.js } : {} } }
+        if (action === 'snapshot') return { snapshot: {} }
+        return raw
+      }
+
       for (let index = 0; index < steps.length; index += 1) {
-        const step = steps[index] ?? {}
+        const step = canonicalStep(steps[index] ?? {})
         const keys = Object.keys(step)
         if (keys.length !== 1 || !kinds.includes(keys[0] as string)) {
           return { ok: false, completed: index, total: steps.length, stoppedAt: index + 1, reason: `step ${index + 1} must have exactly one of: ${kinds.join(', ')}`, log }
@@ -796,17 +620,23 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
           }
         }
         try {
+          const effectBefore = effectReceiptSteps.has(kind) ? await pageFingerprint(browser, session) : undefined
           let detail = 'ok'
+          let stepOk = true
+          let receiptTarget: unknown
           if (kind === 'open') {
             const url = typeof value === 'string' ? value : (value as { url?: unknown })?.url
             if (typeof url !== 'string') throw new Error('open needs a URL string or {url}')
+            receiptTarget = url
             await browser.openUrl(session, { url }, exec.signal)
             detail = url
           } else if (kind === 'tap') {
-            const target = asTarget((value as { target?: unknown })?.target ?? value)
-            if (target === undefined) throw new Error('tap needs a target (text, or {by, value, index?})')
+            const requestedTarget = asTarget((value as { target?: unknown })?.target ?? value)
+            const resolvedTarget = await resolveTargetRef(browser as never, state, taskKey(exec), session, requestedTarget as never, exec.signal, 'dsh_browser_do')
+            if (resolvedTarget === undefined) throw new Error('tap needs a target (text, {by, value, index?}, or {ref})')
+            const target = { by: resolvedTarget.by ?? 'css', value: resolvedTarget.value, ...resolvedTarget.index !== undefined ? { index: resolvedTarget.index } : {}, ...resolvedTarget.rootIndex !== undefined ? { rootIndex: resolvedTarget.rootIndex } : {} }
             if (autoDismiss) {
-              const rect = await probeLive<{ x?: number; y?: number; described?: string } | null>(browser, session, 'find', [{ [target.by]: target.value, ...target.index !== undefined ? { index: target.index } : {} }], exec.signal)
+              const rect = await probeLive<{ x?: number; y?: number; described?: string } | null>(browser, session, 'find', [{ [target.by]: target.value, ...target.index !== undefined ? { index: target.index } : {}, ...target.rootIndex !== undefined ? { rootIndex: target.rootIndex } : {} }], exec.signal)
               if (rect && typeof rect.x === 'number' && typeof rect.y === 'number') {
                 const cover = await probeLive<{ covers?: string | null; dismiss?: { label?: string; x?: number; y?: number } | null }>(browser, session, 'overlayAt', [rect.x, rect.y], exec.signal)
                 if (cover?.dismiss && typeof cover.dismiss.x === 'number' && typeof cover.dismiss.y === 'number') {
@@ -821,26 +651,68 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
                 }
               }
             }
+            receiptTarget = target
+            dispatched = true
             await browser.click(session, { target }, exec.signal)
+          } else if (kind === 'input') {
+            const spec = value as { target?: unknown; text?: unknown; mode?: unknown; selectSuggestion?: unknown; submit?: unknown }
+            const inputValue = typeof value === 'string' ? value : (spec?.text ?? (spec as { value?: unknown }).value)
+            if (!isFillValue(inputValue)) throw new Error('input needs a string, number, or boolean value or {target, value, mode}')
+            const text = String(inputValue)
+            const requestedTarget = asTarget(spec?.target)
+            if (spec?.target !== undefined && requestedTarget === undefined) throw new Error('input target must be visible text, {by, value, index?}, or {ref}')
+            const mode = spec?.mode === 'replace' || spec?.mode === 'insert' || spec?.mode === 'key-events' ? spec.mode : (spec?.selectSuggestion !== undefined || requestedTarget === undefined) ? 'insert' : 'replace'
+            const resolvedTarget = requestedTarget === undefined ? undefined : await resolveTargetRef(browser as never, state, taskKey(exec), session, requestedTarget as never, exec.signal, 'dsh_browser_do')
+            const target = resolvedTarget && { by: resolvedTarget.by ?? 'css', value: resolvedTarget.value, ...resolvedTarget.index !== undefined ? { index: resolvedTarget.index } : {}, ...resolvedTarget.rootIndex !== undefined ? { rootIndex: resolvedTarget.rootIndex } : {} }
+            receiptTarget = target ?? 'active input'
+            if (mode === 'replace') {
+              if (target === undefined) throw new Error('input mode=replace needs a target (or use mode=insert/key-events for the focused editable element)')
+              const result = await browser.setValue(session, { target, value: inputValue, ...spec?.submit === true ? { submit: true } : {} }, exec.signal)
+              stepOk = result?.readbackVerified !== false && (spec?.submit !== true || result?.submitted === true)
+              // The setter already fired the page's input/change handlers even when the readback
+              // or the submit failed, so a retry must be warned that side effects may have happened.
+              dispatched = true
+              detail = `${target.value} ← ${result?.sensitive === true ? `<${text.length} characters, hidden>` : text.slice(0, 40)}`
+            } else {
+              if (spec?.submit === true) throw new Error('input submit applies to mode=replace, not insert/key-events')
+              const typed = await browser.type(session, { text, keyEvents: mode === 'key-events', ...target !== undefined ? { target } : {} }, exec.signal)
+              detail = `${mode}: ${typed?.sensitive === true ? `<${text.length} characters, hidden>` : text.slice(0, 40)}`
+              if (typeof spec?.selectSuggestion === 'string' && spec.selectSuggestion !== '') {
+                const suggestion = await selectAutocompleteSuggestion(browser as never, session as never, spec.selectSuggestion, exec.signal)
+                detail += `; selected "${suggestion.label}"`
+              }
+            }
           } else if (kind === 'field') {
             const spec = value as { target?: unknown; text?: unknown }
-            const target = asTarget(spec?.target)
-            if (target === undefined || typeof spec?.text !== 'string') throw new Error('field needs {target, text}')
+            const requestedTarget = asTarget(spec?.target)
+            const resolvedTarget = await resolveTargetRef(browser as never, state, taskKey(exec), session, requestedTarget as never, exec.signal, 'dsh_browser_do')
+            if (resolvedTarget === undefined || typeof spec?.text !== 'string') throw new Error('field needs {target, text}; target may use {ref}')
+            const target = { by: resolvedTarget.by ?? 'css', value: resolvedTarget.value, ...resolvedTarget.index !== undefined ? { index: resolvedTarget.index } : {}, ...resolvedTarget.rootIndex !== undefined ? { rootIndex: resolvedTarget.rootIndex } : {} }
+            receiptTarget = target
             const result = await browser.setValue(session, { target, value: spec.text }, exec.signal)
             detail = `${target.value} ← ${result?.sensitive === true ? `<${spec.text.length} characters, hidden>` : spec.text.slice(0, 40)}`
           } else if (kind === 'type') {
-            const text = typeof value === 'string' ? value : (value as { text?: unknown })?.text
+            const spec = value as { target?: unknown; text?: unknown }
+            const text = typeof value === 'string' ? value : spec?.text
             if (typeof text !== 'string') throw new Error('type needs a text string or {text}')
-            const typed = await browser.type(session, { text }, exec.signal)
+            const requestedTarget = asTarget(spec?.target)
+            if (spec?.target !== undefined && requestedTarget === undefined) throw new Error('type target must be visible text, {by, value, index?}, or {ref}')
+            const resolvedTarget = requestedTarget === undefined ? undefined : await resolveTargetRef(browser as never, state, taskKey(exec), session, requestedTarget as never, exec.signal, 'dsh_browser_do')
+            const target = resolvedTarget && { by: resolvedTarget.by ?? 'css', value: resolvedTarget.value, ...resolvedTarget.index !== undefined ? { index: resolvedTarget.index } : {}, ...resolvedTarget.rootIndex !== undefined ? { rootIndex: resolvedTarget.rootIndex } : {} }
+            receiptTarget = target ?? 'active input'
+            const typed = await browser.type(session, { text, ...target !== undefined ? { target } : {} }, exec.signal)
             detail = typed?.sensitive === true ? `<${text.length} characters, hidden>` : text.slice(0, 40)
           } else if (kind === 'key') {
             const key = typeof value === 'string' ? value : (value as { key?: unknown })?.key
             if (typeof key !== 'string') throw new Error('key needs a key name or {key}')
+            receiptTarget = key
+            dispatched = true
             await browser.key(session, { key: key as never }, exec.signal)
             detail = key
           } else if (kind === 'scroll') {
             const deltaY = typeof value === 'number' ? value : Number((value as { deltaY?: unknown })?.deltaY ?? Number.NaN)
             if (!Number.isFinite(deltaY)) throw new Error('scroll needs a number or {deltaY}')
+            receiptTarget = { deltaY }
             await browser.scroll(session, { deltaY }, exec.signal)
             detail = String(deltaY)
           } else if (kind === 'sleep_ms') {
@@ -870,12 +742,12 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
             detail = hit
           } else if (kind === 'wait_idle') {
             const idle = await poll(async () => {
-              const settle = await probeLive<{ pending?: number; quietMs?: number; readyState?: string }>(browser, session, 'settle', [], exec.signal)
+              const settle = await probeLive<{ pending?: number; longPollPending?: number; quietMs?: number; readyState?: string }>(browser, session, 'settle', [], exec.signal)
               const quiet = Number(settle?.quietMs ?? 0)
               return Number(settle?.pending ?? 0) === 0 && quiet >= 300 ? settle : undefined
             }, Math.max(1_000, Math.min(deadline - Date.now(), 30_000)))
             if (idle === undefined) throw new Error('timed out waiting for the page to go quiet')
-            detail = `quiet for ${String(idle.quietMs)}ms`
+            detail = `quiet for ${String(idle.quietMs)}ms${Number(idle.longPollPending ?? 0) > 0 ? ` (${String(idle.longPollPending)} long-poll request(s) ignored)` : ''}`
           } else if (kind === 'wait_js') {
             const spec = typeof value === 'string' ? { script: value } : value as { script?: unknown; intervalMs?: unknown }
             if (typeof spec?.script !== 'string') throw new Error('wait_js needs a script string or {script, intervalMs}')
@@ -903,6 +775,7 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
           } else if (kind === 'eval') {
             const script = typeof value === 'string' ? value : (value as { script?: unknown })?.script
             if (typeof script !== 'string') throw new Error('eval needs a script string or {script}')
+            dispatched = true
             const text = await pageValue(browser, session, script, exec.signal)
             detail = text.slice(0, 80)
           } else if (kind === 'check') {
@@ -912,12 +785,27 @@ export function debugTools(scope: ToolScope): ToolDefinition[] {
               throw new Error(`check failed (${failed.join('; ')})`)
             }
             detail = `${result.checks.length} check(s) passed`
+          } else if (kind === 'snapshot') {
+            const snapshot = await browser.snapshot(session, exec.signal)
+            const projected = { url: snapshot.url, ...snapshot.title !== undefined ? { title: snapshot.title } : {}, elements: snapshot.elements.map(el => projectElement(el)) }
+            const epoch = browser.pageEpoch === undefined ? undefined : await browser.pageEpoch(session, exec.signal).catch(() => undefined)
+            rememberObservationRefs(state, taskKey(exec), session, projected.url, 'snapshot', snapshot.elements, epoch, undefined, snapshot.mutationGeneration)
+            const text = formatSnapshot({ ...projected, truncated: snapshot.truncated, ...snapshot.blank !== undefined ? { blank: snapshot.blank } : {}, ...snapshot.note !== undefined ? { note: snapshot.note } : {}, ...snapshot.canvas !== undefined ? { canvas: snapshot.canvas } : {} }, {})
+            detail = text.length <= 4000 ? text : `${text.slice(0, 4000)}\n(snapshot step truncated; call dsh_browser_snapshot for the full ref list)`
           }
           if (dispatchable.has(kind)) dispatched = true
-          const url = await currentUrl()
-          const pageChanged = url !== null && previousUrl !== null ? url !== previousUrl : null
-          log.push({ index: index + 1, kind, detail, done: true, pageChanged, url, reason: null })
-          previousUrl = url
+          const effect: Record<string, JsonValue> = effectReceiptSteps.has(kind)
+            ? await interactionEffect(browser, state, exec, session, effectBefore, { ok: stepOk, action: kind, target: receiptTarget === undefined ? null : receiptTarget as never }, exec.signal)
+            : {}
+          const fallbackUrl = await currentUrl()
+          const url = typeof effect.url === 'string' ? effect.url : fallbackUrl
+          const pageChanged = typeof effect.pageChanged === 'boolean' ? effect.pageChanged : url !== null && previousUrl !== null ? url !== previousUrl : null
+          const receiptDetail = Object.keys(effect).length === 0 ? '' : effectText(effect).trim()
+          log.push({ index: index + 1, kind, detail: receiptDetail === '' ? detail : `${detail}; ${receiptDetail}`, ...effect, done: stepOk, pageChanged, url, reason: stepOk ? null : 'the requested input mutation did not complete' })
+          previousUrl = fallbackUrl
+          if (!stepOk) {
+            return { ok: false, completed: index, total: steps.length, stoppedAt: index + 1, reason: 'the requested input mutation did not complete', sideEffectMayHaveHappened: dispatched, log }
+          }
           if (challengeMutationSteps.has(kind)) {
             const blocked = await challengeReason('after')
             if (blocked !== undefined) {
@@ -953,7 +841,7 @@ const isReadMethod = (method: unknown): boolean => method === undefined || /^(GE
 export interface DataSources {
   readonly url: string
   readonly embedded: readonly { name: string; bytes: number; parsed?: boolean; keys?: readonly string[]; arrays?: readonly { path: string; length: number }[] }[]
-  readonly apis: readonly { method: string; url: string; status: number; type?: string; calls?: number }[]
+  readonly apis: readonly { method: string; url: string; status: number; type?: string; calls?: number; endpoint?: number }[]
   readonly resources: readonly { url: string; initiator?: string; bytes?: number }[]
   readonly declared: readonly { from: string; url: string }[]
 }
@@ -972,7 +860,7 @@ export function formatDataSources(found: DataSources): string {
   }
   if (found.apis.length > 0) {
     lines.push('APIs the page called:')
-    for (const row of found.apis) lines.push(`  ${row.method} ${row.status}${row.type ? ` ${row.type}` : ''}${row.calls !== undefined && row.calls > 1 ? ` ×${row.calls}` : ''} ${row.url}`)
+    for (const row of found.apis) lines.push(`  ${row.endpoint !== undefined && row.endpoint > 0 ? `[#${row.endpoint}] ` : ''}${row.method} ${row.status}${row.type ? ` ${row.type}` : ''}${row.calls !== undefined && row.calls > 1 ? ` ×${row.calls}` : ''} ${row.url}`)
   }
   if (found.resources.length > 0) {
     lines.push('Data-like resources (resource timing, includes requests before the probe):')

@@ -96,7 +96,7 @@ let cancelInitialization = () => false
  */
 globalThis.__evalInShell__ = async (id, code) => {
   // The shell-resolution probe (issue #148): only windows in `apiHosts` claim a live panel service.
-  if (code.includes('panelProtocol >= 5')) { seen.shellProbes.push(id); return world.apiHosts.has(id) }
+  if (code.includes('panelProtocol >= 6')) { seen.shellProbes.push(id); return world.apiHosts.has(id) }
   if (code.includes('api?.holdRendering')) return false
   seen.evaluates.push({ id, expression: code })
   if (code.includes('cancelPanelInitialization')) return cancelInitialization(code)
@@ -147,6 +147,8 @@ const file = join(folder, 'bridge.mjs')
 writeFileSync(file, src)
 writeFileSync(join(folder, 'guest-proxy.mjs'), readFileSync(new URL('../desktop-bridge/guest-proxy.mjs', import.meta.url)))
 writeFileSync(join(folder, 'native-guests.mjs'), readFileSync(new URL('../desktop-bridge/native-guests.mjs', import.meta.url)))
+writeFileSync(join(folder, 'download-commit.mjs'), readFileSync(new URL('../desktop-bridge/download-commit.mjs', import.meta.url)))
+writeFileSync(join(folder, 'download-electron-network.mjs'), readFileSync(new URL('../desktop-bridge/download-electron-network.mjs', import.meta.url)))
 await import('file:///' + file.replace(/\\/g, '/'))
 
 const handle = globalThis.__bridge_handle__

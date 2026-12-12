@@ -25,9 +25,9 @@ test('tool failures carry a stable HarnessError code; cancellations and existing
   const wrapped = toBrowserToolError(new TypeError('page closed'))
   assert.ok(wrapped instanceof HarnessError)
   assert.equal(wrapped.code, 'BROWSER_TOOL_FAILED')
-  assert.equal(wrapped.message, 'page closed', 'the model sees the same message')
+  assert.ok(wrapped.message.startsWith('page closed\nerrorEvidence='), 'the model keeps the original message first and gets machine-readable recovery evidence')
   assert.ok(wrapped.cause instanceof TypeError)
-  assert.equal(toBrowserToolError('plain').message, 'plain')
+  assert.ok(toBrowserToolError('plain').message.startsWith('plain\nerrorEvidence='))
   const coded = toBrowserToolError(Object.assign(new Error('old bridge'), { code: 'BROWSER_BRIDGE_VERSION_MISMATCH' }))
   assert.ok(coded instanceof HarnessError)
   assert.equal(coded.code, 'BROWSER_BRIDGE_VERSION_MISMATCH', 'an existing code is kept')
@@ -64,10 +64,10 @@ test('the surface is read from DSH_HOME only, never a machine-specific path', ()
   }
 })
 
-test('the host patch accepts DSH 0.2.3-alpha.3 and refuses to write when its artefacts do not match', () => {
+for (const version of ['0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1']) test(`the host patch recognizes DSH ${version} and refuses mismatched artefacts`, () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-host-patch-023-'))
   try {
-    const pkg = JSON.stringify({ name: '@deepseek-ai/dsh-client-ui-sidebar-right', version: '0.2.3-alpha.3' })
+    const pkg = JSON.stringify({ name: '@deepseek-ai/dsh-client-ui-sidebar-right', version })
     writeFileSync(join(dir, 'package.json'), pkg)
     const script = join(repo, 'dsh-host-patch', 'apply.mjs')
     const run = command => {
@@ -78,13 +78,13 @@ test('the host patch accepts DSH 0.2.3-alpha.3 and refuses to write when its art
         return { code: error.status, result: JSON.parse(error.stdout) }
       }
     }
-    // 0.2.3-alpha.3 now has a spec, so the version on its own is no longer a reason to refuse. What
+    // This release now has a spec, so the version on its own is no longer a reason to refuse. What
     // must still hold is that a package whose artefacts are missing (here: no lib/client.js) is
     // rejected without writing anything — that is the safety property, and it is version-agnostic.
     for (const command of ['status', 'apply']) {
       const { code, result } = run(command)
       assert.equal(code, 1, `${command} exits non-zero while the artefacts are missing`)
-      assert.notEqual(result.status, 'unsupported version', '0.2.3-alpha.3 has a spec now')
+      assert.notEqual(result.status, 'unsupported version', `${version} has a spec now`)
       assert.ok(result.reason, `${command} explains why it refused`)
     }
     assert.deepEqual(readdirSync(dir), ['package.json'], 'no backup, no patched file')
@@ -114,12 +114,13 @@ test('the alpha3 main-extension patch imports the runtime helpers it inserts', (
   assert.match(importEdit('node:url'), /\bpathToFileURL\b/, 'pathToFileURL is imported for dynamic extension loading')
 })
 
-test('the alpha3 will-quit patch exits instead of re-quitting', () => {
+test('the alpha3 will-quit patch exits instead of re-quitting and keeps its watchdog referenced', () => {
   // Regression: on signed alpha3 the sidebar-storage will-quit handler prevented the quit,
   // flushed, then re-called app.quit() — but by then every window was closed, so Electron
   // never emitted OnWindowAllClosed again, the quit FSM wedged, and the process stayed
   // alive and windowless holding the single-instance lock (the maintenance quit timed out
-  // and cancelled the reinstall). Exiting directly is the fix; no watchdog is needed.
+  // and cancelled the reinstall). Exiting directly is the fix; the bounded watchdog must
+  // also stay referenced so quit teardown cannot starve it.
   const spec = JSON.parse(readFileSync(join(repo, 'dsh-host-patch', 'v023-alpha3.json'), 'utf8'))
   const main = spec.targets.find(target => target.id === 'main')
   const quit = main.edits.find(edit => edit.after.includes('browserGuests.shutdown()'))
@@ -128,14 +129,17 @@ test('the alpha3 will-quit patch exits instead of re-quitting', () => {
     'the re-quit exits the process directly')
   assert.equal(/sidebarStorageClosed = true;[\s\S]*app\.quit\(\);/.test(quit.after), false,
     'no re-quit survives in the will-quit handler')
+  assert.equal(quit.after.includes('force.unref'), false,
+    'the watchdog must stay referenced or Electron teardown can starve it before it fires')
+  assert.ok(quit.after.includes('force.ref()'), 'the explicitly referenced watchdog is also the revision marker')
   const wholeSpec = JSON.stringify(spec)
-  assert.equal(wholeSpec.includes('setTimeout(resolve, 15000)'), false, 'no watchdog deadlines remain: every named cleanup settles')
+  assert.equal(wholeSpec.includes('setTimeout(resolve, 15000)'), false, 'the superseded 15-second maintenance watchdog stays removed')
   const pristine = quit.before
   assert.match(patchText(pristine, { file: 'lib/main.js', marker: 'browserGuests.shutdown()', edits: [quit] }), /app\.exit\(0\)/,
     'the patched block parses through patchText')
 })
 
-test('the 0.2.3 spec resolves against the installed DSH artefacts when they are present', t => {
+test('the alpha-line spec resolves against the installed DSH artefacts when they are present', t => {
   const sidebar = join(repo, 'node_modules', '@deepseek-ai', 'dsh-client-ui-sidebar-right')
   const manifestPath = join(sidebar, 'package.json')
   const bundle = join(sidebar, 'lib', 'client.js')
@@ -144,8 +148,9 @@ test('the 0.2.3 spec resolves against the installed DSH artefacts when they are 
     return
   }
   const installed = JSON.parse(readFileSync(manifestPath, 'utf8')).version
-  if (installed !== '0.2.3-alpha.3') {
-    t.skip(`installed sidebar is ${installed}; the 0.2.3 spec only claims 0.2.3-alpha.3`)
+  const specVersions = ['0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1']
+  if (!specVersions.includes(installed)) {
+    t.skip(`installed sidebar is ${installed}; no alpha-line spec claims it`)
     return
   }
   const script = join(repo, 'dsh-host-patch', 'apply.mjs')
@@ -153,10 +158,10 @@ test('the 0.2.3 spec resolves against the installed DSH artefacts when they are 
   const result = JSON.parse(out)
   assert.equal(result.status, 'absent', 'ready to apply: version accepted and every anchor resolved')
 
-  // Alpha.3 minifies the sidebar onto lines whose method boundaries differ from alpha.2. Apply the
-  // patch to a disposable copy and parse the result: a missed brace there is otherwise only found
+  // The alpha lines minify the sidebar onto lines whose method boundaries differ from alpha.2. Apply
+  // the patch to a disposable copy and parse the result: a missed brace there is otherwise only found
   // after the host has already loaded a broken client bundle.
-  const copy = mkdtempSync(join(tmpdir(), 'dsh-alpha3-patch-client-'))
+  const copy = mkdtempSync(join(tmpdir(), 'dsh-alpha-patch-client-'))
   try {
     mkdirSync(join(copy, 'lib'), { recursive: true })
     writeFileSync(join(copy, 'package.json'), readFileSync(manifestPath))
@@ -165,6 +170,7 @@ test('the 0.2.3 spec resolves against the installed DSH artefacts when they are 
     execFileSync(process.execPath, [script, 'apply', copy], { encoding: 'utf8', stdio: 'pipe' })
     const patched = readFileSync(join(copy, 'lib', 'client.js'), 'utf8')
     new vm.Script(patched)
+    execFileSync(process.execPath, ['--check', join(copy, 'lib', 'client.js')], { stdio: 'pipe' })
     assert.match(patched, /occurrence,retainTab,active,renderingHeld,useShortcuts/, 'RightbarSeat accepts the render hold passed to SidebarPanel')
     const declared = new Set([...patched.matchAll(/(?:let|var|const|function|class)\s+(_deepseek_ai\w*)/g)].map(match => match[1]))
     const used = new Set([...patched.matchAll(/\b(_deepseek_ai\w*)/g)].map(match => match[1]))
@@ -173,15 +179,17 @@ test('the 0.2.3 spec resolves against the installed DSH artefacts when they are 
     assert.equal(readFileSync(join(copy, 'lib', 'client.js'), 'utf8'), original, 'restore is byte-identical')
 
     const target = join(copy, 'lib', 'client.js')
-    for (const revision of [1, 2, 3, 4, 6, 7]) {
-      const previous = JSON.parse(gunzipSync(readFileSync(join(repo, 'dsh-host-patch', `v023-alpha3-revision${revision}.json.gz`))).toString('utf8'))
-      const previousTarget = previous.targets.find(item => item.id === 'client')
-      writeFileSync(target, patchText(original, previousTarget))
-      writeFileSync(target + '.before-dsh-host-patch', original)
-      execFileSync(process.execPath, [script, 'apply', copy], { encoding: 'utf8', stdio: 'pipe' })
-      assert.equal(readFileSync(target, 'utf8'), patched, `revision ${revision} upgrades byte-identical to the current patch`)
-      execFileSync(process.execPath, [script, 'restore', copy], { encoding: 'utf8', stdio: 'pipe' })
-      assert.equal(readFileSync(target, 'utf8'), original, 'restore after the upgrade is byte-identical')
+    if (installed === '0.2.3-alpha.3') {
+      for (const revision of [1, 2, 3, 4, 6, 7, 8, 9, 10]) {
+        const previous = JSON.parse(gunzipSync(readFileSync(join(repo, 'dsh-host-patch', `v023-alpha3-revision${revision}.json.gz`))).toString('utf8'))
+        const previousTarget = previous.targets.find(item => item.id === 'client')
+        writeFileSync(target, patchText(original, previousTarget))
+        writeFileSync(target + '.before-dsh-host-patch', original)
+        execFileSync(process.execPath, [script, 'apply', copy], { encoding: 'utf8', stdio: 'pipe' })
+        assert.equal(readFileSync(target, 'utf8'), patched, `revision ${revision} upgrades byte-identical to the current patch`)
+        execFileSync(process.execPath, [script, 'restore', copy], { encoding: 'utf8', stdio: 'pipe' })
+        assert.equal(readFileSync(target, 'utf8'), original, 'restore after the upgrade is byte-identical')
+      }
     }
   } finally {
     rmSync(copy, { recursive: true, force: true })

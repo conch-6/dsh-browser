@@ -5,6 +5,7 @@ import { declaredBrowserSurface } from '../host/surface-state.ts'
 import { compileCapabilityInventory } from './capability-inventory.ts'
 import type { CapabilityInventory } from './contracts.ts'
 import { collectCompatibilityFacts } from './collect-facts.ts'
+import { compatibilityHostProbes } from './host-probes.ts'
 import { compileCompatibilityDecisions } from './decision-compiler.ts'
 import { readSettingsFacts } from './settings-facts.ts'
 import { SettingsExecutionAuthority, type ExecutionAuthority } from './execution-authority.ts'
@@ -17,12 +18,60 @@ export type { ToolProjectionEntry } from './tool-projection.ts'
 
 
 const compatibilityFactListeners = new Set<() => void>()
+let factsGeneration = 0
+let factsInventoryKey: { readonly generation: number; readonly probes: unknown } | undefined
+let factsInventoryComputed = false
+let factsInventory: CapabilityInventory | undefined
+
+/**
+ * Machine facts have one owner per generation. Every runtime already treats them as unchanged
+ * until the next facts-change notification, so independent startup readers must share one probe
+ * rather than repeat the same process-tree/filesystem scan once per consumer.
+ */
+function compatibilityInventoryForFactsRefresh(): CapabilityInventory | undefined {
+  const probes = compatibilityHostProbes()
+  if (factsInventoryKey?.generation !== factsGeneration || factsInventoryKey.probes !== probes) {
+    factsInventoryKey = { generation: factsGeneration, probes }
+    factsInventoryComputed = false
+    factsInventory = undefined
+  }
+  if (!factsInventoryComputed) {
+    factsInventory = compatibilityInventory()
+    factsInventoryComputed = true
+  }
+  return factsInventory
+}
 
 /** Notify registered tool runtimes that host/carrier facts may have changed after startup. */
 export function notifyCompatibilityFactsChanged(): void {
+  factsGeneration += 1
+  factsInventoryComputed = false
+  factsInventory = undefined
   for (const listener of [...compatibilityFactListeners]) {
     try { listener() } catch { /* One runtime must not prevent the others from refreshing. */ }
   }
+}
+
+/** Subscribe to host/carrier facts-change notifications. */
+export function watchCompatibilityFacts(listener: () => void): () => void {
+  compatibilityFactListeners.add(listener)
+  return () => { compatibilityFactListeners.delete(listener) }
+}
+
+export interface CompatibilityHashReader {
+  readonly read: () => string
+  readonly dispose: () => void
+}
+
+/**
+ * A capability hash that follows facts-change notifications without probing the machine on every
+ * execution decision. The initial probe failure stays fail-closed until the next facts change.
+ */
+export function compatibilityHashReader(fallback = 'capability-probe-unavailable'): CompatibilityHashReader {
+  let hash = compatibilityInventoryForFactsRefresh()?.cacheKey ?? fallback
+  const refresh = () => { hash = compatibilityInventoryForFactsRefresh()?.cacheKey ?? fallback }
+  const dispose = watchCompatibilityFacts(refresh)
+  return { read: () => hash, dispose }
 }
 
 export function compatibilityInventory(): CapabilityInventory | undefined {
@@ -77,7 +126,7 @@ export function createToolRuntime(toolNames: readonly string[]): ToolRuntime {
   let inventoryCollected = false
   const currentInventory = (): CapabilityInventory | undefined => {
     if (!inventoryCollected) {
-      inventorySnapshot = compatibilityInventory()
+      inventorySnapshot = compatibilityInventoryForFactsRefresh()
       // Missing composition probes are a startup ordering state, not a permanent host fact:
       // cache only a successful inventory so a later facts-changed notification can recover.
       inventoryCollected = inventorySnapshot !== undefined

@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { SettingsStore } from '../lib/host/settings-store.js'
-import { SettingsExecutionAuthority } from '../lib/compat/execution-authority.js'
+import { SettingsExecutionAuthority, executionAuthorityForSettings } from '../lib/compat/execution-authority.js'
 import { executionSnapshotFor, withExecutionSnapshot } from '../lib/tool-browser/state.js'
+import { DEFAULT_SETTINGS } from '../lib/browser/settings.js'
 
 function fixture(t, body = '{}') {
   const root = fs.mkdtempSync(join(tmpdir(), 'dsh-execution-authority-'))
@@ -79,6 +80,24 @@ test('malformed settings reach the authority through the store as closed gates',
   assert.equal(execution.policy.gates.download, false)
   assert.equal(execution.policy.gates.credentialRead, false)
   assert.equal(execution.policy.gates.credentialWrite, false)
+  assert.equal(execution.preferences.network.webFetchAllowPrivateNetwork, false)
+})
+
+test('a live capability hash reader changes the execution revision when carrier facts change', t => {
+  const store = new SettingsStore(fixture(t))
+  let capabilityHash = 'carrier-facts-before'
+  const authority = new SettingsExecutionAuthority({
+    settings: () => store.get(),
+    capabilityHash: () => capabilityHash,
+    now: () => '2026-12-01T00:00:00.000Z',
+  })
+  const before = authority.live()
+  assert.equal(authority.live(), before)
+  capabilityHash = 'carrier-facts-after'
+  const after = authority.live()
+  assert.notEqual(after, before)
+  assert.notEqual(after.revision, before.revision)
+  assert.notEqual(after.policy.revision, before.policy.revision)
 })
 
 test('an invocation snapshot is explicit and stable while live execution observes operator changes', t => {
@@ -91,4 +110,15 @@ test('an invocation snapshot is explicit and stable while live execution observe
   assert.notEqual(authority.live(), started, 'live execution still observes the changed settings')
   assert.equal(authority.live().preferences.ui.quiet, true)
   assert.equal(executionSnapshotFor({}, authority).preferences.ui.quiet, true, 'a caller without an invocation snapshot reads live policy')
+})
+
+test('runtime preferences carry web-fetch network controls immutably', () => {
+  const authority = executionAuthorityForSettings(() => ({
+    ...DEFAULT_SETTINGS,
+    network: { webFetchAllowPrivateNetwork: true, webFetchProxyUrl: 'http://proxy.example:8080' },
+  }))
+  const preferences = authority.live().preferences
+  assert.equal(preferences.network.webFetchAllowPrivateNetwork, true)
+  assert.equal(preferences.network.webFetchProxyUrl, 'http://proxy.example:8080')
+  assert.equal(Object.isFrozen(preferences.network), true)
 })

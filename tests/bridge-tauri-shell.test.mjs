@@ -33,14 +33,14 @@ async function bridgeWith(t, api) {
   process.env.DSH_HOME = directory
   const shell = { id: 1, getType: () => 'browserView', isDestroyed: () => false,
     executeJavaScript: expression => runInNewContext(expression, {
-      globalThis: { __dshBuiltinBrowser: { panelProtocol: 5, panelGuests: () => [] } },
+      globalThis: { __dshBuiltinBrowser: { panelProtocol: 6, panelGuests: () => [] } },
       document: { querySelector: () => ({ getAttribute: () => 'webview' }) },
     }) }
   globalThis.__tauriShellElectron = { app: new EventEmitter(), webContents: { getAllWebContents: () => [shell], fromId: id => id === 1 ? shell : undefined } }
   const source = readFileSync(new URL('../desktop-bridge/plugin-browser-bridge.js', import.meta.url), 'utf8')
     .replace(/import \{([^}]+)\} from ['"]electron['"]/, 'const {$1} = globalThis.__tauriShellElectron')
   writeFileSync(join(directory, 'bridge.mjs'), source)
-  for (const name of ['guest-proxy.mjs', 'native-guests.mjs']) writeFileSync(join(directory, name), readFileSync(new URL(`../desktop-bridge/${name}`, import.meta.url)))
+  for (const name of ['guest-proxy.mjs', 'native-guests.mjs', 'download-commit.mjs', 'download-electron-network.mjs']) writeFileSync(join(directory, name), readFileSync(new URL(`../desktop-bridge/${name}`, import.meta.url)))
   const bridge = await import(pathToFileURL(join(directory, 'bridge.mjs')))
   const server = bridge.start(api === undefined ? undefined : api(shell))
   await once(server, 'listening')

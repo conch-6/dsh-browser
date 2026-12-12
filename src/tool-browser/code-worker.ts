@@ -1,9 +1,8 @@
 /**
- * The dsh_browser_code REPL worker: one child process per task, like Browser Use 1.0's
- * repl/worker.py. It keeps one vm context alive across calls (variables and functions survive),
- * prints the last expression, and reaches the browser only by asking the parent to run a
- * registered dsh_browser_* tool. A runaway cell is stopped by killing this process; the browser
- * and the parent are never blocked by it.
+ * The dsh_browser_code worker: one child process per task. It keeps one vm context alive across
+ * calls (variables and functions survive), prints the last expression, and reaches the browser
+ * only by asking the parent to run a registered dsh_browser_* tool. A runaway cell is stopped by
+ * killing this process; the browser and the parent are never blocked by it.
  */
 import { Script, createContext, runInContext } from 'node:vm'
 import { inspect } from 'node:util'
@@ -50,16 +49,19 @@ async function ask(name: string, args: Record<string, unknown> = {}): Promise<Re
 }
 const value = async (name: string, args?: Record<string, unknown>): Promise<unknown> => (await ask(name, args)).value
 
-/** DSH run_code-style bindings: `await tools.dsh_browser_snapshot({})` resolves to the tool's JSON value. */
+/** Bindings for registered browser tools: `await tools.dsh_browser_snapshot({})` resolves to the tool's JSON value. */
+const toolNames = (process.env.DSH_BROWSER_TOOL_NAMES ?? '').split(',').map(name => name.trim()).filter(name => name !== '')
 const tools: Record<string, (args?: Record<string, unknown>) => Promise<unknown>> = new Proxy(Object.create(null), {
   get: (_target, name) => typeof name !== 'string' || name === 'then' ? undefined : (args: Record<string, unknown> = {}) => value(name, args),
+  ownKeys: () => toolNames,
+  getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }),
 })
 interface TabRow { readonly id: string; readonly url: string; readonly active: boolean }
 /** The task's tabs, read without a trace entry (wait_for_new_tab polls this). */
 const tabs = async (): Promise<readonly TabRow[]> => ((await value('__tabs')) as { tabs?: readonly TabRow[] }).tabs ?? []
 const text = async (name: string, args?: Record<string, unknown>): Promise<string> => (await ask(name, args)).text ?? ''
 
-export type Target = string | { css?: string; text?: string; xpath?: string; by?: string; value?: string; index?: number; x?: number; y?: number }
+export type Target = string | { css?: string; text?: string; xpath?: string; ref?: string | number; by?: string; value?: string; index?: number; x?: number; y?: number }
 
 const HTML_TAGS = new Set(['a', 'button', 'input', 'select', 'textarea', 'form', 'div', 'span', 'li', 'ul', 'ol', 'table', 'tr', 'td', 'th', 'tbody', 'thead', 'img', 'label', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'nav', 'main', 'header', 'footer', 'section', 'article', 'aside', 'option', 'summary', 'details', 'iframe', 'body', 'svg', 'dialog'])
 
@@ -74,15 +76,18 @@ function looksLikeSelector(raw: string): boolean {
 /**
  * Turn a helper target into click/type arguments. A string is visible text unless it reads as a
  * CSS selector or an XPath expression.
- * @param target - text, selector, {css|text|xpath, index}, {by, value} or {x, y}.
+ * @param target - text, selector, snapshot ref, {css|text|xpath, index}, {by, value} or {x, y}.
  */
 export function targetArgs(target: Target): Record<string, unknown> {
   if (typeof target === 'string') {
     if (target.startsWith('//') || target.startsWith('(//')) return { target: { by: 'xpath', value: target } }
+    const ref = /^(?:\[?\s*(?:ref\s*=\s*)?@?e?(\d+)\s*\]?)$/i.exec(target.trim())
+    if (ref !== null) return { target: { ref: Number(ref[1]) } }
     return { target: { by: looksLikeSelector(target) ? 'css' : 'text', value: target } }
   }
   if (target === null || typeof target !== 'object') throw new Error(`invalid target ${JSON.stringify(target)}`)
   if (typeof target.x === 'number' && typeof target.y === 'number') return { x: target.x, y: target.y }
+  if (target.ref !== undefined) return { target: { ref: target.ref } }
   const index = target.index !== undefined ? { index: target.index } : {}
   if (target.css !== undefined) return { target: { by: 'css', value: target.css, ...index } }
   if (target.text !== undefined) return { target: { by: 'text', value: target.text, ...index } }
@@ -489,6 +494,11 @@ export function prepare(code: string): string {
   }
 
   if (hasTopReturn) return wrap(rewritten)
+  const wholeExpression = rewritten.replace(/;\s*$/, '')
+  if (wholeExpression.trim() !== '' && !NOT_EXPRESSION.test(wholeExpression.trimStart())) {
+    const wholeCell = `return (${wholeExpression})`
+    if (compiles(wrap(wholeCell))) return wrap(wholeCell)
+  }
   const lines = rewritten.split('\n')
   const last = lines.length - 1
   const line = lines[last] ?? ''
@@ -523,7 +533,7 @@ function pageScript(script: string): string {
 }
 
 const helpers = {
-  // Browser Use 1.0 / browser-harness names.
+  open_url: (url: string) => text('open', { url }),
   goto_url: (url: string) => text('open', { url }),
   new_tab: (url: string) => text('open', { url, newTab: true }),
   wait_for_load: async (timeoutMs?: number) => {
@@ -558,6 +568,8 @@ const helpers = {
       if (previous !== undefined && now.find(tab => tab.active)?.id !== previous && now.some(tab => tab.id === previous)) await text('switch_tab', { tabId: previous })
     }
   },
+  write_artifact: (path: string, contents: unknown, opts: { append?: boolean } = {}) => value('__write_artifact', { path, contents, append: opts.append === true }),
+  evaluate_page: (script: string) => js(script),
   js: (script: string) => js(script),
   click_at_xy: (x: number, y: number) => text('click', { x, y }),
   type_text: (input: string) => text('type', { text: input }),
@@ -619,7 +631,7 @@ const helpers = {
   },
   // Data first: what the page already holds, and its JSON APIs read with the page's own cookies.
   inspect_data_sources: () => value('data_sources'),
-  fetch_json: async (url: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}): Promise<unknown> => {
+  fetch_json: async (url: string, init: { method?: string; headers?: Record<string, string>; body?: unknown; allowMutation?: boolean; timeoutMs?: number; maxBytes?: number; maxChars?: number; endpoint?: unknown; verifyUrl?: string; output?: 'inline' | 'artifact'; redirect?: 'follow' | 'error'; includeHeaders?: boolean; expectJson?: boolean } = {}): Promise<unknown> => {
     const headers = { ...init.headers }
     let body = init.body
     if (body !== undefined && typeof body !== 'string') {
@@ -627,12 +639,30 @@ const helpers = {
       if (!Object.keys(headers).some(key => key.toLowerCase() === 'content-type')) headers['content-type'] = 'application/json'
     }
     const out = await value('fetch_json', {
-      url,
+      ...init.endpoint !== undefined ? { endpoint: init.endpoint } : { url },
       ...init.method !== undefined ? { method: init.method } : {},
       ...Object.keys(headers).length > 0 ? { headers } : {},
       ...body !== undefined ? { body } : {},
-    }) as { body: string }
-    return JSON.parse(out.body)
+      ...init.allowMutation === true ? { allowMutation: true } : {},
+      ...init.verifyUrl !== undefined ? { verifyUrl: init.verifyUrl } : {},
+      ...init.output !== undefined ? { output: init.output } : {},
+      ...init.redirect !== undefined ? { redirect: init.redirect } : {},
+      ...init.includeHeaders !== undefined ? { includeHeaders: init.includeHeaders } : {},
+      ...init.expectJson !== undefined ? { expectJson: init.expectJson } : {},
+      ...init.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {},
+      ...init.maxBytes !== undefined ? { maxBytes: init.maxBytes } : {},
+      ...init.maxChars !== undefined ? { maxChars: init.maxChars } : {},
+    }) as { body: string; json?: unknown; artifactPath?: string }
+    if (out.json !== undefined) return out.json
+    if (typeof out.artifactPath === 'string' && out.body === '') return out
+    // With expectJson: false the page may answer HTML or plain text; that evidence is the answer.
+    try { return JSON.parse(out.body) } catch { return out.body }
+  },
+  web_fetch: async (url: string, init: { format?: string; headers?: Record<string, string>; timeoutMs?: number; maxBytes?: number; maxChars?: number; followRedirects?: boolean; output?: 'inline' | 'artifact' | 'auto'; schema?: Record<string, unknown>; range?: string; cache?: 'off' | 'reuse' | 'refresh'; cacheTtlMs?: number } = {}): Promise<unknown> => {
+    const out = await value('web_fetch', { url, ...init }) as { text?: string; extracted?: unknown; artifactPath?: string }
+    if (out.extracted !== undefined) return out.extracted
+    if (typeof out.text === 'string') return out.text
+    return out
   },
   upload_file: (selector: string, path: string) => text('upload', { target: { by: 'css', value: selector }, path }),
   // Semantic helpers over the dsh tools.
@@ -658,7 +688,12 @@ const helpers = {
   forward: () => text('forward'),
   refresh: () => text('refresh'),
   read: async (opts: Record<string, unknown> = {}) => {
-    const out = await value('content', { format: 'markdown', maxChars: 20000, ...opts }) as { content?: string; truncated?: boolean }
+    const maxChars = Math.max(200, Math.min(Number(opts.maxChars ?? 20000), 50000))
+    const out = await value('content', { format: 'markdown', maxChars: 20000, ...opts }) as { content?: string; truncated?: boolean; artifactPath?: string }
+    if (typeof out.artifactPath === 'string') {
+      const artifact = await value('read_artifact', { path: out.artifactPath, maxChars }) as { content?: string; truncated?: boolean; nextOffsetChars?: number }
+      return (artifact.content ?? '') + (artifact.truncated === true ? `\n[truncated; continue with read_artifact path=${JSON.stringify(out.artifactPath)} offsetChars=${String(artifact.nextOffsetChars ?? maxChars)}]` : '')
+    }
     return (out.content ?? '') + (out.truncated === true ? '\n[truncated; pass selector or maxChars]' : '')
   },
   snapshot: (opts: Record<string, unknown> = {}) => text('snapshot', opts),
@@ -687,19 +722,30 @@ async function doStep(label: string, step: Record<string, unknown>, timeoutMs?: 
 }
 
 async function js(script: string): Promise<unknown> {
+  if (typeof script !== 'string') {
+    throw new TypeError('evaluate_page(script) expects the page JavaScript as a string, for example evaluate_page("document.body.innerText.slice(0, 1000)"). Functions are not serializable across the browser boundary.')
+  }
   const out = await value('execute', { script: pageScript(script) }) as { ok: boolean; value?: string; exception?: string }
-  if (!out.ok) throw new Error(`js: ${out.exception ?? 'page script failed'}`)
+  if (!out.ok) throw new Error(`evaluate_page: ${out.exception ?? 'page script failed'}`)
   return out.value === undefined ? undefined : JSON.parse(out.value)
 }
 
 /** How a cell's uncaught error reads in the output: a tool failure names its tool. */
 function describe(error: unknown): string {
-  if (!(error instanceof Error)) return String(error)
-  if (error instanceof ToolCallError) return `ToolCallError (${error.toolName}): ${error.message}`
-  return `${error.name === 'Error' ? '' : `${error.name}: `}${error.message}`
+  // vm-cell errors are instances of the worker context's Error, not this module realm's Error.
+  const object = typeof error === 'object' && error !== null ? error as { name?: unknown; message?: unknown } : {}
+  const message = typeof object.message === 'string' ? object.message : String(error)
+  const name = typeof object.name === 'string' ? object.name : 'Error'
+  const head = error instanceof ToolCallError ? `ToolCallError (${error.toolName}): ${message}` : `${name === 'Error' ? '' : `${name}: `}${message}`
+  const guidance: string[] = []
+  if (/\bpage is not defined\b/.test(message)) guidance.push('This runtime has no page object. Read the page with evaluate_page("...page JavaScript...") and inspect location with page_info().')
+  if (/\bbrowser is not defined\b/.test(message)) guidance.push('This runtime has no browser object. Use the explicit helpers: open_url, new_tab, list_tabs, with_tab, evaluate_page, click, type, snapshot.')
+  if (/\bwindow is not defined\b/.test(message)) guidance.push('window exists only inside the string passed to evaluate_page; the host cell itself has no DOM window.')
+  if (/script\.replace is not a function|expects the page JavaScript as a string/.test(message)) guidance.push('evaluate_page/js expects a string. Pass evaluate_page("document.title"), not evaluate_page(() => document.title).')
+  return guidance.length === 0 ? head : `${head}\nGuidance: ${guidance.join(' ')}`
 }
 
-const context = createContext({ ...helpers, open: helpers.goto_url, press: helpers.press_key, tools, ToolCallError })
+const context = createContext({ ...helpers, open: helpers.open_url, press: helpers.press_key, tools, ToolCallError, setTimeout, clearTimeout, setInterval, clearInterval })
 
 process.on('message', (message: Reply | Run) => {
   if (message.type === 'reply') {
