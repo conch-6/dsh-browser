@@ -94,8 +94,12 @@
     return { ok: true };
   }
 
-  async function createTab() {
-    var tab = await chrome.tabs.create({ url: 'about:blank' });
+  // 新建标签：插件会把"马上要导航到的地址"一起传过来（operation.url）。
+  // 直接在该地址上建标签，避免先开 about:blank 再导航——用户会看到一个空白页
+  // 干等着，而导航失败时那个空白页还会留在手机里。
+  async function createTab(url) {
+    var target = (typeof url === 'string' && /^https?:\/\//i.test(url)) ? url : 'about:blank';
+    var tab = await chrome.tabs.create({ url: target });
     return await attachTab(tab.id);
   }
 
@@ -131,7 +135,7 @@
     if (!operation || typeof operation.kind !== 'string') throw new Error('bad operation');
     switch (operation.kind) {
       case 'list':     return await listTabs();
-      case 'create':   return await createTab();
+      case 'create':   return await createTab(operation.url);
       case 'attach':   return await attachTab(operation.tabId);
       case 'detach':   return await detachLease(operation.lease);
       case 'close':    return await closeTab(operation.tabId);

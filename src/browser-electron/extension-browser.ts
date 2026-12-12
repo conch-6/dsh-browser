@@ -11,12 +11,36 @@ import { dshHome } from '../host/paths.ts'
 import { fitPng } from './png-scale.ts'
 
 interface Lease { lease: string; tabId: number }
+
+/**
+ * The URL a `Page.navigate` command is about to load, when the parameters name one.
+ *
+ * Only http(s) URLs are returned: the phone tab is created with this URL, so anything the plugin
+ * itself would refuse to navigate to must not reach `chrome.tabs.create` first.
+ */
+function navigationUrl(params: unknown): string | undefined {
+  const url = (params as { url?: unknown } | undefined)?.url
+  if (typeof url !== 'string') return undefined
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined
+  } catch {
+    return undefined
+  }
+}
+/** How long a tab created at a URL gets to actually arrive there before the plugin navigates it. */
+const CREATED_DOCUMENT_WAIT_MS = 8_000
+/** Poll interval while waiting for that arrival. */
+const CREATED_DOCUMENT_POLL_MS = 50
+
 interface View {
   readonly handle: ElectronViewHandle
   readonly scope: BrowserSessionId
   lease?: Lease
   pending?: Promise<Lease>
   invalid: boolean
+  /** URL the phone tab was created at, while that load has not yet been acknowledged. */
+  createdUrl?: string
 }
 
 class LazyNativeBrowserClient implements NativeBrowserClient {
@@ -132,7 +156,7 @@ export class ExtensionBrowserViewHost implements ElectronBrowserViewHost {
   createView(identity: BrowserTabWireId): ElectronViewHandle {
     const scope = sessionWireId(readTabHandle(identity))
     if (this.views.has(identity)) throw new Error('extension view already exists')
-    const handle: ElectronViewHandle = { id: identity, supportsCdpJpeg: true, sendCommand: async (method, params) => {
+    const handle: ElectronViewHandle = { id: identity, supportsCdpJpeg: true, sendCommand: async (method, params, options) => {
       // `Page.captureScreenshot` hangs on mobile Edge instead of failing, so a region or full-page
       // capture — the two shapes `capture()` cannot serve, because the phone grabs only the visible
       // tab — would burn the whole 30s operation timeout and report a timeout as if the phone were
@@ -140,7 +164,26 @@ export class ExtensionBrowserViewHost implements ElectronBrowserViewHost {
       if (method === CDP_PAGE_CAPTURE_SCREENSHOT) {
         throw new Error('remote carrier cannot capture a region or a full page; the phone captures the visible tab only')
       }
-      const lease = await this.ensureLease(view)
+      // `initialize: false` means "probe only": use a page that is already there and never create
+      // one. The provider probes document identity (`Page.getFrameTree`) BEFORE it navigates, so
+      // creating a tab here opened an about:blank tab that the user then watched while the real
+      // navigation was still in flight — and left behind as a blank tab whenever that navigation
+      // failed. With no lease yet there is no document to describe, and every caller of this shape
+      // treats a failure as "no answer" rather than as an error.
+      if (options?.initialize === false && view.lease === undefined) {
+        throw new Error('extension view has no attached tab yet; nothing to probe')
+      }
+      const wanted = method === 'Page.navigate' ? navigationUrl(params) : undefined
+      const lease = await this.ensureLease(view, wanted)
+      // The tab was just created AT this URL, so it is already loading exactly the document the
+      // caller is about to ask for. Navigating it again would restart the load the user is
+      // watching; instead wait for that load to commit and acknowledge it as the navigation's
+      // result, which is what the provider checks.
+      if (wanted !== undefined && view.createdUrl !== undefined && this.sameUrl(view.createdUrl, wanted)) {
+        view.createdUrl = undefined
+        const arrived = await this.awaitCreatedDocument(view, wanted).catch(() => undefined)
+        if (arrived !== undefined) return arrived
+      }
       try {
         return await this.client.request({ kind: 'cdp', scope, view: identity, lease: lease.lease, method, params }) as Record<string, unknown>
       } catch (error) {
@@ -185,10 +228,73 @@ export class ExtensionBrowserViewHost implements ElectronBrowserViewHost {
     return handle
   }
 
-  private async ensureLease(view: View): Promise<Lease> {
+  /**
+   * Two URLs naming the same page for the purpose of "is this the document I asked for".
+   *
+   * Compared without the fragment, and with a trailing slash on the path ignored: a browser
+   * normalises `https://example.com` to `https://example.com/`, so a strict string compare would
+   * miss the document that is already loading and navigate a second time.
+   */
+  private sameUrl(a: string, b: string): boolean {
+    const normalise = (value: string): string => {
+      try {
+        const parsed = new URL(value)
+        parsed.hash = ''
+        return parsed.href.replace(/\/$/, '')
+      } catch {
+        return value
+      }
+    }
+    return normalise(a) === normalise(b)
+  }
+
+  /**
+   * Wait for the document a freshly created tab was pointed at, and describe it as a navigation
+   * acknowledgement (`{ frameId, loaderId }`), which is the shape `Page.navigate` returns.
+   *
+   * Returns undefined when the tab never arrived (or the wait ran out), in which case the caller
+   * navigates normally instead: an unreachable host must still produce a real navigation error
+   * rather than a silent success.
+   */
+  private async awaitCreatedDocument(view: View, url: string): Promise<Record<string, unknown> | undefined> {
+    const deadline = Date.now() + CREATED_DOCUMENT_WAIT_MS
+    while (Date.now() < deadline) {
+      if (this.disposed || view.invalid) return undefined
+      const lease = view.lease
+      if (lease === undefined) return undefined
+      try {
+        const tree = await this.client.request({
+          kind: 'cdp', scope: view.scope, view: view.handle.id, lease: lease.lease,
+          method: 'Page.getFrameTree', params: {},
+        }) as { frameTree?: { frame?: { id?: unknown; loaderId?: unknown; url?: unknown } } }
+        const frame = tree?.frameTree?.frame
+        if (typeof frame?.id === 'string' && frame.id !== ''
+          && typeof frame.loaderId === 'string' && frame.loaderId !== ''
+          && typeof frame.url === 'string' && this.sameUrl(frame.url, url)) {
+          return { frameId: frame.id, loaderId: frame.loaderId }
+        }
+      } catch { /* the tab is still coming up; keep waiting */ }
+      await new Promise(resolve => setTimeout(resolve, CREATED_DOCUMENT_POLL_MS))
+    }
+    return undefined
+  }
+
+  /**
+   * Attach this view to a phone tab, creating one on first use.
+   *
+   * `url` is the page the caller is about to navigate to. Passing it means the new tab is created
+   * AT that URL instead of at `about:blank` and then navigated: the user watched a blank tab sit
+   * there while the real page loaded, and a failed navigation left the blank tab behind as a
+   * visible artefact of a request that never worked.
+   */
+  private async ensureLease(view: View, url?: string): Promise<Lease> {
     if (this.disposed || view.invalid || this.views.get(view.handle.id) !== view) throw new Error('extension tab lease was released; explicitly reopen or reacquire the tab')
     if (view.lease) return view.lease
-    view.pending ??= this.acquire(view, { kind: 'create' })
+    view.pending ??= this.acquire(view, url === undefined ? { kind: 'create' } : { kind: 'create', url })
+      .then(lease => {
+        if (url !== undefined) view.createdUrl = url
+        return lease
+      })
     return view.pending
   }
 

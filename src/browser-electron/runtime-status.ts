@@ -174,6 +174,10 @@ export interface RuntimeStatusDeps {
 function carrierOf(channel: BrowserChannel): CarrierKind {
   if (channel === 'chrome' || channel === 'edge') return 'system'
   if (channel === 'electron') return 'bundled'
+  // `remote` drives the paired phone's Edge extension through the relay, so it is the same
+  // carrier as `edge` — just a different transport. Without this it fell through to `sidebar`
+  // and the panel reported a Web-sidebar state for a carrier that has nothing to do with one.
+  if (channel === 'remote') return 'extension'
   return 'sidebar'
 }
 
@@ -189,10 +193,15 @@ function carrierOf(channel: BrowserChannel): CarrierKind {
  */
 export function readRuntimeStatus(deps: RuntimeStatusDeps): RuntimeStatusReport {
   const channel = deps.channel()
-  const preferExtension = (channel === 'edge' || channel === 'chrome') && deps.systemProfile?.() === 'user'
+  // The remote channel has no `systemProfile` choice to make: it always drives the paired phone's
+  // extension, so it prefers the extension carrier unconditionally.
+  const preferExtension = channel === 'remote'
+    || ((channel === 'edge' || channel === 'chrome') && deps.systemProfile?.() === 'user')
   const carrier = preferExtension ? 'extension' : carrierOf(channel)
   const extension = carrier === 'extension' ? deps.extensionConnection?.() ?? {
-    state: 'extension-missing' as const, connected: false, browser: channel as 'edge' | 'chrome', detail: 'Optional extension is not connected; managed CDP is available as fallback.',
+    state: 'extension-missing' as const, connected: false,
+    browser: channel === 'remote' ? 'edge' as const : channel as 'edge' | 'chrome',
+    detail: 'Optional extension is not connected; managed CDP is available as fallback.',
   } : undefined
 
   // The binary check comes first and wins: a runtime that is on disk is ready whatever the
