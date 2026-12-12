@@ -1,16 +1,16 @@
 {
   "schema": "dsh.browser.release-evidence/v1",
-  "generatedAt": "2026-12-12T08:50:08.243Z",
+  "generatedAt": "2026-12-12T08:51:40.537Z",
   "package": {
     "name": "dsh-builtin-browser",
     "version": "1.2.2"
   },
   "tarball": {
     "path": "/home/teny/workspace/dsh-browser-fork/dsh-builtin-browser-1.2.2.tgz",
-    "bytes": 3832771,
-    "sha256": "7f8c579dcd1550ef39f7cb421390e6e03cdd80206412c108e2189bf4059e04a0",
-    "npmIntegrity": "sha512-Z69hwfb+aeunwzIW06sIhyMHuG5i4wDI+ZI2lVv4cd+mtT+B+AgqEeuZowDQ2hSP6fxigkZ3oFdcdrAUVMJeFA==",
-    "npmShasum": "9dc46d12b94156e92e75e3bb698428bf1cdec990",
+    "bytes": 3832809,
+    "sha256": "6d9dad84cdf0a94cd91ee786c8629525516ff62784cb66555262aef11169366b",
+    "npmIntegrity": "sha512-idiXW14OuTpjBFUeztT/YsEirwZsxvVWg/GYHK7ArraNU4JR0fiqxm3BS4cSu2Wz6Jeof9t6Pqb1QeF90L/E+Q==",
+    "npmShasum": "b1aa53553e0125b256f002f7322becfbb11cb0b7",
     "fileCount": 703
   },
   "toolchain": {

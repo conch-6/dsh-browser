@@ -90,7 +90,8 @@ export class RemoteBrowserClient {
         this.#probedAt = Date.now()
         if (answer && answer.ok === true) {
           this.#connected = true
-          this.#device = answer.device || this.#device
+          // The relay wraps the extension's own answer: { ok, value: { ok, device, caps } }.
+          this.#device = answer.value?.device || answer.device || this.#device
           return true
         }
         // The relay answered and refused: there really is no paired phone on the link.
