@@ -1,6 +1,6 @@
-import { test } from 'node:test'
+import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request as httpRequest } from 'node:http'
@@ -29,24 +29,44 @@ function input(overrides = {}) {
 }
 
 function memoryDb() {
-  const rows = []
+  const windows = []
+  const reports = []
+  const statements = []
   return {
-    rows,
+    windows,
+    reports,
+    statements,
     prepare(sql) {
       return {
         bind(...args) {
           return {
             async run() {
-              if (sql.startsWith('INSERT OR IGNORE INTO upload_windows') && !rows.some(row => row.ip === args[0] && row.windowStart === args[1])) rows.push({ ip: args[0], windowStart: args[1], count: 0 })
+              statements.push({ sql, args })
               let changes = 0
-              if (sql.startsWith('UPDATE upload_windows')) {
-                for (const row of rows) if (row.ip === args[0] && row.windowStart === args[1] && row.count < args[2]) { row.count += 1; changes = 1 }
+              if (sql.startsWith('INSERT INTO upload_windows')) {
+                const row = windows.find(item => item.ip === args[0] && item.windowStart === args[1])
+                if (!row) {
+                  windows.push({ ip: args[0], windowStart: args[1], count: 1 })
+                  changes = 1
+                } else if (row.count < args[2]) {
+                  row.count += 1
+                  changes = 1
+                }
               }
-              if (sql.startsWith('INSERT INTO telemetry_reports')) rows.push({ reportId: args[0], payload: args[8] })
+              if (sql.startsWith('DELETE FROM upload_windows')) {
+                for (let index = windows.length - 1; index >= 0; index -= 1) if (windows[index].windowStart < args[0]) windows.splice(index, 1)
+              }
+              if (sql.startsWith('INSERT INTO telemetry_reports')) {
+                reports.push({ reportId: args[0], receivedAt: args[1], payload: args[8] })
+                changes = 1
+              }
+              if (sql.startsWith('DELETE FROM telemetry_reports')) {
+                for (let index = reports.length - 1; index >= 0; index -= 1) if (reports[index].receivedAt < args[0]) reports.splice(index, 1)
+              }
               return { meta: { changes } }
             },
             async first() {
-              if (sql.startsWith('SELECT count FROM upload_windows')) return rows.find(row => row.ip === args[0] && row.windowStart === args[1])
+              if (sql.startsWith('SELECT count FROM upload_windows')) return windows.find(row => row.ip === args[0] && row.windowStart === args[1])
               return undefined
             },
           }
@@ -105,6 +125,50 @@ test('telemetry events are a strict metadata allowlist and never carry sensitive
   const serialized = JSON.stringify(event)
   assert.doesNotMatch(serialized, /secret-value|example\.test|page body|\/home\/alice|password/i)
   assert.match(event.ts, /T\d{2}:\d{2}:00\.000Z$/, 'timestamps are truncated to minutes')
+})
+
+test('dirty error tokens normalize before telemetry is written or aggregated', () => {
+  const dirty = 'https://secret.corp.local/login?token=abc123'
+  const event = telemetryEvent(input({ ok: false, errorCode: dirty, errorClass: dirty }))
+  assert.ok(event)
+  assert.equal(event.errorCode, 'unknown_error')
+  assert.equal(event.errorClass, 'unknown_error')
+
+  const directory = root()
+  const store = new TelemetryStore(directory)
+  assert.equal(store.append(input({ ok: false, errorCode: dirty, errorClass: dirty })), true)
+  const today = join(directory, `events-${new Date().toISOString().slice(0, 10)}.jsonl`)
+  const raw = readFileSync(today, 'utf8')
+  assert.doesNotMatch(raw, /secret\.corp|abc123|\/login/)
+  const [stored] = store.readEvents(7)
+  assert.equal(stored.errorCode, 'unknown_error')
+  assert.equal(stored.errorClass, 'unknown_error')
+
+  const snapshot = buildTelemetrySnapshot(7, store, true)
+  assert.equal(validTelemetrySnapshot(snapshot), true)
+  assert.deepEqual(snapshot.topErrorCodes, [{ code: 'unknown_error', count: 1 }])
+  assert.deepEqual(snapshot.topErrorClasses, [{ name: 'unknown_error', count: 1 }])
+  assert.doesNotMatch(JSON.stringify(snapshot), /secret\.corp|abc123|\/login/)
+})
+
+test('legacy overlong error tokens stay counted without entering new snapshots', () => {
+  const directory = root()
+  mkdirSync(directory, { recursive: true })
+  const event = telemetryEvent(input({ ok: false, errorCode: 'ERR_TIMEOUT', errorClass: 'timeout' }))
+  const legacyCode = 'BROWSER_FETCH_JSON_MUTATION_REQUIRES_CONFIRMATION'
+  assert.equal(legacyCode.length, 49)
+  const legacy = { ...event, errorCode: legacyCode, errorClass: 'legacy.error-class' }
+  writeFileSync(join(directory, `events-${new Date().toISOString().slice(0, 10)}.jsonl`), `${JSON.stringify(legacy)}\n`, { mode: 0o600 })
+
+  const store = new TelemetryStore(directory)
+  const events = store.readEvents(7)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].errorCode, 'unknown_error')
+  assert.equal(events[0].errorClass, 'unknown_error')
+  const snapshot = buildTelemetrySnapshot(7, store, true)
+  assert.equal(snapshot.totalCalls, 1)
+  assert.equal(validTelemetrySnapshot(snapshot), true)
+  assert.deepEqual(snapshot.topErrorCodes, [{ code: 'unknown_error', count: 1 }])
 })
 
 test('finished invocation receipts project only the fixed telemetry skeleton', () => {
@@ -214,7 +278,7 @@ test('manual upload is explicit, validates the endpoint, and degrades cleanly wh
   const directory = root()
   const store = new TelemetryStore(directory)
   store.append(input())
-  const unconfigured = await serve((req, res) => void handleTelemetryUpload(req, res, { settings: () => settings(), store }), '/upload', 'POST')
+  const unconfigured = await serve((req, res) => void handleTelemetryUpload(req, res, { settings: () => settings({ uploadEndpoint: '' }), store }), '/upload', 'POST')
   assert.equal(unconfigured.statusCode, 400)
 
   const unreachable = await serve((req, res) => void handleTelemetryUpload(req, res, {
@@ -294,6 +358,32 @@ test('manual upload is explicit, validates the endpoint, and degrades cleanly wh
   }
 })
 
+test('proxied manual upload closes its dispatcher on success and failure', async () => {
+  for (const succeed of [true, false]) {
+    const directory = root()
+    const store = new TelemetryStore(directory)
+    store.append(input())
+    let closes = 0
+    const response = await serve((req, res) => void handleTelemetryUpload(req, res, {
+      settings: () => ({
+        ...DEFAULT_SETTINGS,
+        telemetry: { ...DEFAULT_SETTINGS.telemetry, uploadEndpoint: 'https://reports.example/v1/report' },
+        network: { ...DEFAULT_SETTINGS.network, webFetchProxyUrl: 'http://127.0.0.1:9' },
+      }),
+      store,
+      fetcher: async (_url, init) => {
+        assert.ok(init.dispatcher, 'a proxied upload uses an explicit dispatcher')
+        assert.equal(typeof init.dispatcher.close, 'function')
+        init.dispatcher.close = async () => { closes += 1 }
+        if (!succeed) throw new Error('offline')
+        return { ok: true, status: 200, async json() { return { reportId: 'proxied' } } }
+      },
+    }), '/upload', 'POST')
+    assert.equal(response.statusCode, succeed ? 200 : 502)
+    assert.equal(closes, 1)
+  }
+})
+
 test('preview exposes the exact payload and clear requires a direct local request', async () => {
   const directory = root()
   const store = new TelemetryStore(directory)
@@ -311,6 +401,68 @@ test('preview exposes the exact payload and clear requires a direct local reques
   assert.equal(store.files().length, 0)
 })
 
+function snapshot() {
+  const store = new TelemetryStore(root())
+  store.append(input())
+  return buildTelemetrySnapshot(7, store, true)
+}
+
+test('worker validates JSON and schema in memory before touching D1 rate limits', async () => {
+  for (const body of ['{not-json', JSON.stringify({ schema: 'dsh-browser.telemetry-snapshot/v1', extraUrl: 'https://secret.example' })]) {
+    const db = memoryDb()
+    const response = await worker.fetch(new Request('https://worker.test/v1/report', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.20' },
+      body,
+    }), { TELEMETRY_DB: db })
+    assert.equal(response.status, 400)
+    assert.equal(db.statements.length, 0, 'malformed scan traffic returns before any D1 read or write')
+  }
+})
+
+test('worker enforces the global hourly circuit breaker', async t => {
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-12T08:00:00.000Z') })
+  t.after(() => mock.timers.reset())
+  const db = memoryDb()
+  const windowStart = Math.floor(Date.now() / (60 * 60 * 1000)) * 60 * 60 * 1000
+  db.windows.push({ ip: '__global__', windowStart, count: 500 })
+  const response = await worker.fetch(new Request('https://worker.test/v1/report', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.21' },
+    body: JSON.stringify(snapshot()),
+  }), { TELEMETRY_DB: db })
+  assert.equal(response.status, 503)
+  assert.deepEqual(await response.json(), { ok: false, error: 'global-rate-limited' })
+  assert.equal(db.reports.length, 0)
+  assert.equal(db.windows.find(row => row.ip === '__global__').count, 500)
+  assert.equal(db.statements.some(row => row.sql.startsWith('INSERT INTO upload_windows')), false, 'an exhausted global breaker is read-only')
+})
+
+test('worker deletes reports older than ninety days after storing a valid report', async t => {
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-12T08:00:00.000Z') })
+  t.after(() => mock.timers.reset())
+  const db = memoryDb()
+  db.reports.push(
+    { reportId: 'old', receivedAt: '2026-09-01T00:00:00.000Z', payload: '{}' },
+    { reportId: 'recent', receivedAt: '2026-11-01T00:00:00.000Z', payload: '{}' },
+  )
+  const response = await worker.fetch(new Request('https://worker.test/v1/report', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.22' },
+    body: JSON.stringify(snapshot()),
+  }), { TELEMETRY_DB: db })
+  assert.equal(response.status, 200)
+  assert.equal(db.reports.some(row => row.reportId === 'old'), false)
+  assert.equal(db.reports.some(row => row.reportId === 'recent'), true)
+  assert.equal(db.reports.length, 2)
+  assert.equal(db.statements.some(row => row.sql.startsWith('DELETE FROM telemetry_reports')), true)
+})
+
+test('report retention cleanup uses an indexed received_at column', () => {
+  const schema = readFileSync(new URL('../tools/telemetry-worker/schema.sql', import.meta.url), 'utf8')
+  assert.match(schema, /CREATE INDEX IF NOT EXISTS telemetry_reports_received_at_idx ON telemetry_reports \(received_at\)/u)
+})
+
 test('worker accepts only the strict schema and rejects unknown keys or oversized payloads', async () => {
   const directory = root()
   const store = new TelemetryStore(directory)
@@ -324,7 +476,7 @@ test('worker accepts only the strict schema and rejects unknown keys or oversize
   }), { TELEMETRY_DB: db })
   assert.equal(accepted.status, 200)
   assert.equal((await accepted.json()).ok, true)
-  assert.equal(db.rows.some(row => row.ip === '203.0.113.10'), false, 'rate-limit state does not store a raw IP')
+  assert.equal(db.windows.some(row => row.ip === '203.0.113.10'), false, 'rate-limit state does not store a raw IP')
 
   const wrongContentType = await worker.fetch(new Request('https://worker.test/v1/report', {
     method: 'POST',
@@ -360,6 +512,26 @@ test('worker accepts only the strict schema and rejects unknown keys or oversize
   }), { TELEMETRY_DB: db })
   assert.equal(incompleteRankResponse.status, 400)
 
+  const dirtyCode = structuredClone(snapshot)
+  dirtyCode.topErrorCodes = [{ code: 'https:secret.corp.locallogintokenabc123', count: 1 }]
+  assert.equal(validTelemetrySnapshot(dirtyCode), false)
+  const dirtyCodeResponse = await worker.fetch(new Request('https://worker.test/v1/report', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.18' },
+    body: JSON.stringify(dirtyCode),
+  }), { TELEMETRY_DB: db })
+  assert.equal(dirtyCodeResponse.status, 400)
+
+  const dirtyClass = structuredClone(snapshot)
+  dirtyClass.topErrorClasses = [{ name: '/tmp/secret-error', count: 1 }]
+  assert.equal(validTelemetrySnapshot(dirtyClass), false)
+  const dirtyClassResponse = await worker.fetch(new Request('https://worker.test/v1/report', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.19' },
+    body: JSON.stringify(dirtyClass),
+  }), { TELEMETRY_DB: db })
+  assert.equal(dirtyClassResponse.status, 400)
+
   const oversized = await worker.fetch(new Request('https://worker.test/v1/report', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'content-length': String(33 * 1024), 'cf-connecting-ip': '203.0.113.12' },
@@ -394,4 +566,104 @@ test('worker accepts only the strict schema and rejects unknown keys or oversize
     body: JSON.stringify(snapshot),
   }), { TELEMETRY_DB: db })
   assert.equal(limited.status, 429)
+})
+
+test('auto-upload defaults off and an unreadable telemetry section cannot enable it', async () => {
+  const { resolveSettings: resolve, DEFAULT_SETTINGS: defaults, SETTINGS_WHEN_UNREADABLE: unreadable } = await import('../lib/host/settings-store.js')
+  assert.equal(defaults.telemetry.autoUpload, false)
+  assert.equal(unreadable.telemetry.autoUpload, false)
+  assert.equal(resolve({}).telemetry.autoUpload, false, 'absent on a legacy document stays off')
+  assert.equal(resolve({ telemetry: { autoUpload: true } }).telemetry.autoUpload, true)
+  assert.equal(resolve({ telemetry: { autoUpload: 'true' } }).telemetry.autoUpload, false, 'present-but-mistyped resolves to off')
+  assert.equal(resolve({ telemetry: 'broken' }).telemetry.autoUpload, false, 'unreadable section resolves to off')
+})
+
+test('auto-upload is opt-in: disabled, endpointless and errorless states never send', async () => {
+  const { maybeAutoUploadErrorTelemetry } = await import('../lib/browser-electron/telemetry-auto-upload.js')
+  const directory = root()
+  const store = new TelemetryStore(directory)
+  store.append(input({ ok: false, errorCode: 'BROWSER_GONE', errorClass: 'BrowserError' }))
+  let posts = 0
+  const fetcher = async () => { posts += 1; return { ok: true, json: async () => ({ reportId: 'r1' }) } }
+  const base = { store, fetcher, stateFile: join(directory, 'state.json') }
+
+  assert.equal(await maybeAutoUploadErrorTelemetry(settings({ autoUpload: false, uploadEndpoint: 'https://telemetry.example.test/v1/report' }), base), 'disabled')
+  assert.equal(await maybeAutoUploadErrorTelemetry(settings({ enabled: false, autoUpload: true, uploadEndpoint: 'https://telemetry.example.test/v1/report' }), base), 'disabled')
+  assert.equal(await maybeAutoUploadErrorTelemetry(settings({ autoUpload: true, uploadEndpoint: '' }), base), 'no-endpoint')
+  const emptyStore = new TelemetryStore(root())
+  assert.equal(await maybeAutoUploadErrorTelemetry(settings({ autoUpload: true, uploadEndpoint: 'https://telemetry.example.test/v1/report' }), { ...base, store: emptyStore }), 'no-errors')
+  assert.equal(posts, 0, 'nothing was sent in any refused state')
+})
+
+test('auto-upload sends the strict snapshot once, then throttles and deduplicates', async () => {
+  const { maybeAutoUploadErrorTelemetry, AUTO_UPLOAD_MIN_INTERVAL_MS } = await import('../lib/browser-electron/telemetry-auto-upload.js')
+  const directory = root()
+  const store = new TelemetryStore(directory)
+  store.append(input({ ok: false, errorCode: 'BROWSER_GONE', errorClass: 'BrowserError' }))
+  const bodies = []
+  const fetcher = async (url, init) => { bodies.push(String(init.body)); return { ok: true, json: async () => ({ reportId: 'r1' }) } }
+  let clock = 1_000_000
+  const base = { store, fetcher, stateFile: join(directory, 'state.json'), now: () => clock }
+  const cfg = settings({ autoUpload: true, uploadEndpoint: 'https://telemetry.example.test/v1/report' })
+
+  assert.equal(await maybeAutoUploadErrorTelemetry(cfg, base), 'uploaded')
+  assert.equal(bodies.length, 1)
+  const sent = JSON.parse(bodies[0])
+  assert.equal(validTelemetrySnapshot(sent), true, 'the automatic upload is the same strict schema as the manual one')
+  assert.ok(!('url' in sent) && !('args' in sent), 'no sensitive fields')
+
+  clock += 1000
+  assert.equal(await maybeAutoUploadErrorTelemetry(cfg, base), 'throttled', 'inside the one-hour window')
+
+  clock += AUTO_UPLOAD_MIN_INTERVAL_MS
+  assert.equal(await maybeAutoUploadErrorTelemetry(cfg, base), 'deduplicated', 'same error pattern is not reported again')
+  assert.equal(bodies.length, 1)
+
+  store.append(input({ ok: false, errorCode: 'BROWSER_TIMEOUT', errorClass: 'BrowserError', toolName: 'dsh_browser_click' }))
+  assert.equal(await maybeAutoUploadErrorTelemetry(cfg, base), 'uploaded', 'a changed error pattern uploads again')
+  assert.equal(bodies.length, 2)
+
+  clock += AUTO_UPLOAD_MIN_INTERVAL_MS
+  const relocated = settings({ autoUpload: true, uploadEndpoint: 'https://other-collector.example.test/v1/report' })
+  assert.equal(await maybeAutoUploadErrorTelemetry(relocated, base), 'uploaded', 'a changed endpoint is not deduplicated against the old collector')
+  assert.equal(bodies.length, 3)
+})
+
+test('concurrent auto-uploads in one process collapse to a single send', async () => {
+  const { maybeAutoUploadErrorTelemetry } = await import('../lib/browser-electron/telemetry-auto-upload.js')
+  const directory = root()
+  const store = new TelemetryStore(directory)
+  store.append(input({ ok: false, errorCode: 'BROWSER_GONE', errorClass: 'BrowserError' }))
+  let posts = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const fetcher = async () => { await gate; posts += 1; return { ok: true, json: async () => ({}) } }
+  const base = { store, fetcher, stateFile: join(directory, 'state.json') }
+  const cfg = settings({ autoUpload: true, uploadEndpoint: 'https://telemetry.example.test/v1/report' })
+  const first = maybeAutoUploadErrorTelemetry(cfg, base)
+  const second = maybeAutoUploadErrorTelemetry(cfg, base)
+  release()
+  const outcomes = await Promise.all([first, second])
+  assert.deepEqual(outcomes.sort(), ['throttled', 'uploaded'], 'the overlapping call is refused instead of doubling the upload')
+  assert.equal(posts, 1)
+})
+
+test('auto-upload state survives restart and failed sends do not consume the throttle', async () => {
+  const { maybeAutoUploadErrorTelemetry } = await import('../lib/browser-electron/telemetry-auto-upload.js')
+  const directory = root()
+  const store = new TelemetryStore(directory)
+  store.append(input({ ok: false, errorCode: 'BROWSER_GONE', errorClass: 'BrowserError' }))
+  const stateFile = join(directory, 'state.json')
+  const cfg = settings({ autoUpload: true, uploadEndpoint: 'https://telemetry.example.test/v1/report' })
+  let clock = 5_000_000
+
+  const failing = async () => { throw new Error('offline') }
+  assert.equal(await maybeAutoUploadErrorTelemetry(cfg, { store, fetcher: failing, stateFile, now: () => clock }), 'failed')
+  assert.equal(existsSync(stateFile), false, 'a failed upload leaves no throttle state behind')
+
+  let posts = 0
+  const fetcher = async () => { posts += 1; return { ok: true, json: async () => ({}) } }
+  assert.equal(await maybeAutoUploadErrorTelemetry(cfg, { store, fetcher, stateFile, now: () => clock }), 'uploaded')
+  assert.equal(await maybeAutoUploadErrorTelemetry(cfg, { store, fetcher, stateFile, now: () => clock + 60_000 }), 'throttled', 'a fresh process reading the same state file is still throttled')
+  assert.equal(posts, 1)
 })

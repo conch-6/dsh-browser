@@ -206,7 +206,12 @@ function mount(owner = 'task') {
   const exec = { signal: new AbortController().signal, agent: { id: owner, session: { header: { cwd: home } }, ctx: scope } }
   apply({ tools: { register: tool => tools.set(tool.name, tool) },
     systemPrompt: { section() {} }, effect() {}, get: name => name === 'browser' ? browser : undefined }, { surface: 'tools' })
-  return { calls, live, scope, run: (name, args = {}) => tools.get('dsh_browser_' + name).execute(args, exec) }
+  return { calls, live, scope, run: (name, args = {}) => {
+    const consolidated = { list_tabs: ['tabs', { action: 'list' }], switch_tab: ['tabs', { action: 'switch' }], close_tab: ['tabs', { action: 'close' }] }[name]
+    const toolName = consolidated?.[0] ?? name
+    const toolArgs = consolidated === undefined ? args : { ...args, ...consolidated[1] }
+    return tools.get('dsh_browser_' + toolName).execute(toolArgs, exec)
+  } }
 }
 
 test('tools: concurrent builtin opens share one session', async () => {
@@ -228,10 +233,17 @@ test('tools: agent dispose closes the task session and reads then require an exp
   await assert.rejects(run('a11y'), /nothing is open/)
 })
 
-test('tools: repeated reset_session closes once with pages released', async () => {
+test('tools: reset rejects an invalid scope instead of closing tabs', async () => {
   const { run, calls } = mount()
   await run('open', { url: 'https://example.com/', surface: 'builtin' })
-  assert.deepEqual(await run('reset_session'), {
+  await assert.rejects(run('reset', { scope: 'everything' }), /scope/)
+  assert.deepEqual(calls.filter(call => call.name === 'close'), [], 'no tab or session was closed')
+})
+
+test('tools: repeated reset with scope session closes once with pages released', async () => {
+  const { run, calls } = mount()
+  await run('open', { url: 'https://example.com/', surface: 'builtin' })
+  assert.deepEqual(await run('reset', { scope: 'session' }), {
     reset: true,
     ok: true,
     action: 'reset_session',
@@ -240,7 +252,7 @@ test('tools: repeated reset_session closes once with pages released', async () =
     outcome: 'unknown',
     next: 'continue',
   })
-  assert.deepEqual(await run('reset_session'), {
+  assert.deepEqual(await run('reset', { scope: 'session' }), {
     reset: true,
     ok: true,
     action: 'reset_session',

@@ -1,15 +1,15 @@
 {
   "largeFiles": {
-    "src/browser/types.ts": 1009,
-    "tests/tool-layer-passthrough.test.mjs": 1072
+    "src/browser/types.ts": 1027,
+    "tests/tool-layer-passthrough.test.mjs": 1080
   },
   "cjkFiles": {
-    "CHANGELOG.md": 60815,
+    "CHANGELOG.md": 61196,
     "README.md": 6,
     "README.zh.md": 2133,
     "assets/browser-messages.mjs": 535,
     "assets/browser-panel-locales/ja.mjs": 5635,
-    "assets/browser-panel-locales/zh.mjs": 3127,
+    "assets/browser-panel-locales/zh.mjs": 3295,
     "desktop-bridge/guest-proxy.mjs": 6,
     "desktop-bridge/plugin-browser-bridge.js": 12,
     "dev-docs/pr64-extension-status.md": 5,
@@ -27,7 +27,7 @@
     "src/client/browser/__tests__/reference-capture-flow.spec.tsx": 22,
     "src/client/browser/__tests__/reference-overlay.spec.ts": 10,
     "src/client/browser/__tests__/takeover.spec.tsx": 62,
-    "src/client/locales.ts": 1158,
+    "src/client/locales.ts": 1291,
     "src/client/reference/client/BrowserRefLink.tsx": 5,
     "src/client/reference/client/__tests__/browser-ref-link.spec.tsx": 7,
     "src/client/reference/client/__tests__/draft-preservation.spec.ts": 12,

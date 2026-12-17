@@ -542,9 +542,9 @@ const helpers = {
     return true
   },
   page_info: () => js('({ url: location.href, title: document.title, w: innerWidth, h: innerHeight, sx: scrollX, sy: scrollY, pw: document.documentElement.scrollWidth, ph: document.documentElement.scrollHeight })'),
-  list_tabs: () => value('list_tabs'),
-  switch_tab: (tabId: string) => text('switch_tab', { tabId }),
-  close_tab: (tabId: string) => text('close_tab', { tabId }),
+  list_tabs: () => value('tabs', { action: 'list' }),
+  switch_tab: (tabId: string) => text('tabs', { action: 'switch', tabId }),
+  close_tab: (tabId: string) => text('tabs', { action: 'close', tabId }),
   wait_for_new_tab: async (trigger?: (() => unknown) | number, timeoutMs?: number): Promise<TabRow> => {
     const budget = typeof trigger === 'number' ? trigger : timeoutMs ?? 10_000
     const known = new Set((await tabs()).map(tab => tab.id))
@@ -560,20 +560,20 @@ const helpers = {
   with_tab: async <T>(tabId: string, fn: () => T | Promise<T>): Promise<T> => {
     if (typeof fn !== 'function') throw new TypeError('with_tab(tabId, fn) needs a function')
     const previous = (await tabs()).find(tab => tab.active)?.id
-    if (previous !== tabId) await text('switch_tab', { tabId })
+    if (previous !== tabId) await text('tabs', { action: 'switch', tabId })
     try {
       return await fn()
     } finally {
       const now = await tabs()
-      if (previous !== undefined && now.find(tab => tab.active)?.id !== previous && now.some(tab => tab.id === previous)) await text('switch_tab', { tabId: previous })
+      if (previous !== undefined && now.find(tab => tab.active)?.id !== previous && now.some(tab => tab.id === previous)) await text('tabs', { action: 'switch', tabId: previous })
     }
   },
   write_artifact: (path: string, contents: unknown, opts: { append?: boolean } = {}) => value('__write_artifact', { path, contents, append: opts.append === true }),
   evaluate_page: (script: string) => js(script),
   js: (script: string) => js(script),
   click_at_xy: (x: number, y: number) => text('click', { x, y }),
-  type_text: (input: string) => text('type', { text: input }),
-  fill_input: (target: Target, input: string) => text('set_value', { ...targetArgs(target), value: input }),
+  type_text: (input: string) => text('input', { value: input, mode: 'insert' }),
+  fill_input: (target: Target, input: string) => text('input', { ...targetArgs(target), value: input, mode: 'replace' }),
   press_key: (key: string) => text('key', { key }),
   scroll: async (...args: unknown[]) => {
     if (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) return text('scroll', args[0] as Record<string, unknown>)
@@ -671,30 +671,29 @@ const helpers = {
     if (typeof input !== 'string' && typeof target !== 'string') {
       throw new Error('type(target, text): text must be a string when target is an object')
     }
-    const toolArgs = typeof input === 'string' ? { ...targetArgs(target), text: input } : { text: target as string }
+    const toolArgs = typeof input === 'string' ? { ...targetArgs(target), value: input, mode: 'insert' } : { value: target as string, mode: 'insert' }
     if (typeof input === 'object' && input !== null) opts = input
-    let out = await text('type', toolArgs)
+    let out = await text('input', toolArgs)
     if (opts.submit === true) out += '\n' + await text('key', { key: 'Enter' })
     return out
   },
-  select: (target: Target, optionText: string) => text('select', { ...targetArgs(target), optionText }),
+  select: (target: Target, optionText: string) => text('input', { ...targetArgs(target), optionText }),
   fill: async (fields: readonly Record<string, unknown>[], opts: { submit?: boolean } = {}) => {
-    const out = await value('fill', { fields, ...opts.submit === true ? { submit: true } : {} }) as { fields: { ok: boolean; target?: string; error?: string }[]; submitted?: boolean }
+    const out = await value('input', { fields, ...opts.submit === true ? { submit: true } : {} }) as { fields: { ok: boolean; target?: string; error?: string }[]; submitted?: boolean }
     const failed = out.fields.filter(field => !field.ok)
     if (failed.length > 0) throw new Error(`fill: ${failed.length} field(s) failed: ${failed.map(field => `${field.target ?? '?'}: ${field.error ?? 'failed'}`).join('; ')}`)
     return out
   },
-  back: () => text('back'),
-  forward: () => text('forward'),
-  refresh: () => text('refresh'),
+  back: () => text('navigate', { action: 'back' }),
+  forward: () => text('navigate', { action: 'forward' }),
+  refresh: () => text('navigate', { action: 'refresh' }),
   read: async (opts: Record<string, unknown> = {}) => {
     const maxChars = Math.max(200, Math.min(Number(opts.maxChars ?? 20000), 50000))
-    const out = await value('content', { format: 'markdown', maxChars: 20000, ...opts }) as { content?: string; truncated?: boolean; artifactPath?: string }
-    if (typeof out.artifactPath === 'string') {
-      const artifact = await value('read_artifact', { path: out.artifactPath, maxChars }) as { content?: string; truncated?: boolean; nextOffsetChars?: number }
-      return (artifact.content ?? '') + (artifact.truncated === true ? `\n[truncated; continue with read_artifact path=${JSON.stringify(out.artifactPath)} offsetChars=${String(artifact.nextOffsetChars ?? maxChars)}]` : '')
-    }
-    return (out.content ?? '') + (out.truncated === true ? '\n[truncated; pass selector or maxChars]' : '')
+    const out = await value('content', { format: 'markdown', maxChars, ...opts }) as { content?: string; truncated?: boolean; artifactPath?: string }
+    const suffix = typeof out.artifactPath === 'string'
+      ? `\n[full content written to ${out.artifactPath}]`
+      : out.truncated === true ? '\n[truncated; pass selector or maxChars]' : ''
+    return (out.content ?? '') + suffix
   },
   snapshot: (opts: Record<string, unknown> = {}) => text('snapshot', opts),
   find: (needle: string, opts: Record<string, unknown> = {}) => text('find', { text: needle, ...opts }),

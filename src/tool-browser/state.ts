@@ -167,14 +167,14 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   // Tools that only observe.
   'dsh_browser_snapshot', 'dsh_browser_a11y', 'dsh_browser_content', 'dsh_browser_scrape',
   'dsh_browser_screenshot', 'dsh_browser_get_value', 'dsh_browser_wait', 'dsh_browser_challenge',
-  'dsh_browser_list_tabs', 'dsh_browser_session', 'dsh_browser_history', 'dsh_browser_visited',
+  'dsh_browser_session', 'dsh_browser_history', 'dsh_browser_visited',
   // Observation added in 0.5.7: console lines, network responses, an assertion, a self-check and the
   // help index. All five only read (the probe's buffers belong to the page, not to the task), so an
   // allow-list must not blind a task that restricted itself.
   'dsh_browser_console', 'dsh_browser_network', 'dsh_browser_network_request', 'dsh_browser_wait_for_response', 'dsh_browser_login_status', 'dsh_browser_checkout_evidence',
   'dsh_browser_assert', 'dsh_browser_doctor', 'dsh_browser_help',
   // Reading the page's own digest and searching its text: observation like the rest.
-  'dsh_browser_find', 'dsh_browser_locate', 'dsh_browser_state', 'dsh_browser_task_status',
+  'dsh_browser_find', 'dsh_browser_state', 'dsh_browser_task_status',
   // Where the page keeps its data: shapes of what the page already holds, never a request.
   'dsh_browser_data_sources',
   // Browser-outside public GETs: observation without page state or cookies.
@@ -190,31 +190,41 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   //
   // Getting out of a bad state, or lifting the restriction itself. Without these a task
   // that restricted everything could neither recover nor be released.
-  'dsh_browser_restrict', 'dsh_browser_reset_session', 'dsh_browser_reset',
+  'dsh_browser_restrict', 'dsh_browser_reset',
 ])
+
+/** Whether this invocation only observes; mixed tools decide from their action argument. */
+export function isReadOnlyToolCall(toolName: string, args: unknown): boolean {
+  return READ_ONLY_TOOLS.has(toolName)
+    || (toolName === 'dsh_browser_tabs' && (args as { action?: unknown } | undefined)?.action === 'list')
+}
 
 /**
  * Guard one browser tool call against the active restriction. Refuses calls
- * not on the allow-list when a restriction is in effect.
+ * not on the allow-list when a restriction is in effect. `compatibilityName` names the
+ * removed single-purpose tool a replacement call is equivalent to, so existing action
+ * allow-lists keep their meaning across the migration.
  * @param state - the calling context's tool state.
  * @param toolName - the browser tool about to run.
  */
-export function assertAllowed(state: ToolBrowserState, toolName: string, task: string): void {
+export function assertAllowed(state: ToolBrowserState, toolName: string, task: string, compatibilityName?: string | readonly string[]): void {
   // dsh_browser_restrict must stay usable, or a task that restricted everything
   // could never lift it again.
   // An allow-list is a statement about ACTIONS, so it must not take away the ability to
   // look, or to get out of a bad state. The tool description and both READMEs promise
   // that read-only tools are never blocked; before this they were, because only
   // dsh_browser_restrict itself was exempt — a narrow list then locked dsh_browser_history,
-  // dsh_browser_reset_session and dsh_browser_auth away with no way back.
+  // dsh_browser_reset and dsh_browser_auth away with no way back.
   if (READ_ONLY_TOOLS.has(toolName) || toolName === 'dsh_browser_restrict') return
+  const compatibilityNames = compatibilityName === undefined ? [] : Array.isArray(compatibilityName) ? compatibilityName : [compatibilityName]
+  const admits = (list: readonly string[]): boolean => list.includes(toolName) || compatibilityNames.some(name => list.includes(name))
   const config = state.configRestrictedTo
-  if (config !== undefined && !config.includes(toolName)) {
+  if (config !== undefined && !admits(config)) {
     throw new Error(`browser action "${toolName}" is restricted by the plugin configuration (allow-list: ${config.join(', ')})`)
   }
   const workerOwner = task.match(/^(.+):worker:bt[0-9a-f]{12}$/)?.[1]
   const allowed = state.restrictedByTask.get(workerOwner ?? task)
-  if (allowed === undefined || allowed.includes(toolName)) return
+  if (allowed === undefined || admits(allowed)) return
   throw new Error(`browser action "${toolName}" is restricted (allow-list: ${allowed.join(', ')})`)
 }
 
@@ -250,6 +260,9 @@ export function panelBound(state: ToolBrowserState, key: string): boolean {
  */
 export function carrierCapabilities(browser: NonNullable<Context['browser']>, state: ToolBrowserState, key: string): CarrierCapabilities {
   const session = state.authority.sessionFor(key)
+  if (session !== undefined && browser.exists(session)) {
+    try { return browser.carrierCapabilities(session) } catch { /* fall through to the pre-registration shape */ }
+  }
   return panelBound(state, key) && (session === undefined || !browser.exists(session)) ? WEB_PANEL_CAPABILITIES : CDP_CARRIER_CAPABILITIES
 }
 
@@ -276,11 +289,12 @@ export function rememberSession(browser: NonNullable<Context['browser']>, state:
 export async function ensureSession(browser: NonNullable<Context['browser']>, state: ToolBrowserState, key: string, agent?: ExecAgent, create = false): Promise<BrowserSessionId> {
   await state.pendingPanelOpens.get(key)
   return state.authority.ensure(browser, key, agent?.ctx, () => {
-    assertCapability(carrierCapabilities(browser, state, key), 'cdp',
-      'dsh-builtin-browser: the panel surface has no live CDP session for this operation. '
-      + 'Use the CDP-backed DSH desktop sidebar with a connected desktop bridge and call dsh_browser_open again. '
-      + 'The Web iframe panel cannot provide live snapshots, a11y, content, scrape, screenshots, interactions, '
-      + 'uploads, downloads, or reference capture. Use dsh_browser_open with surface: "builtin" or choose a CDP-backed Chrome/Edge/Desktop sidebar. Reading tools never start a separate browser.')
+    const capabilities = carrierCapabilities(browser, state, key)
+    if (!capabilities.cdp && !(capabilities.liveSnapshot && capabilities.interaction)) {
+      throw new Error('dsh-builtin-browser: the panel surface has no controllable automation session for this operation. '
+        + 'Use the Web sidebar after it has connected, the CDP-backed DSH desktop sidebar, or dsh_browser_open with surface: "builtin". '
+        + 'Reading tools never start a separate browser.')
+    }
     // Starting a browser is `dsh_browser_open`'s job and nobody else's. A read tool asking "what is on
     // screen" used to start one — which, with the human's own Edge already running, handed the command over
     // and opened yet another window, reported as "one look, two Edge windows". A reader with nothing open
@@ -322,7 +336,7 @@ export function maxWaitFor(timeoutMs: number): number {
 }
 
 /**
- * Most fields `dsh_browser_fill` accepts in one batch.
+ * Most fields `dsh_browser_input` accepts in one batch.
  *
  * The batch runs as ONE page evaluation, so hundreds of fields do not produce hundreds of
  * per-field verdicts — they produce a single evaluate that exceeds the tool budget and
@@ -335,17 +349,16 @@ export { MAX_FILL_FIELDS }
 export const REGISTRATION_ORDER: readonly string[] = [
   'dsh_browser_request_takeover', 'dsh_browser_shortcuts', 'dsh_browser_open', 'dsh_browser_snapshot',
   'dsh_browser_a11y', 'dsh_browser_challenge', 'dsh_browser_wait', 'dsh_browser_execute',
-  'dsh_browser_content', 'dsh_browser_scrape', 'dsh_browser_click', 'dsh_browser_click_sequence',
-  'dsh_browser_input', 'dsh_browser_type', 'dsh_browser_scroll', 'dsh_browser_back', 'dsh_browser_forward', 'dsh_browser_refresh',
-  'dsh_browser_key', 'dsh_browser_fill', 'dsh_browser_set_value', 'dsh_browser_check', 'dsh_browser_select',
-  'dsh_browser_clear', 'dsh_browser_get_value', 'dsh_browser_screenshot', 'dsh_browser_list_tabs',
-  'dsh_browser_switch_tab', 'dsh_browser_close_tab', 'dsh_browser_reset', 'dsh_browser_history',
+  'dsh_browser_content', 'dsh_browser_scrape', 'dsh_browser_click',
+  'dsh_browser_input', 'dsh_browser_scroll', 'dsh_browser_navigate',
+  'dsh_browser_key', 'dsh_browser_get_value', 'dsh_browser_screenshot', 'dsh_browser_tabs',
+  'dsh_browser_reset', 'dsh_browser_history',
   'dsh_browser_visited', 'dsh_browser_replay', 'dsh_browser_download', 'dsh_browser_session',
-  'dsh_browser_reset_session', 'dsh_browser_restrict', 'dsh_browser_auth', 'dsh_browser_fill_saved_login', 'dsh_browser_console',
+  'dsh_browser_restrict', 'dsh_browser_auth', 'dsh_browser_fill_saved_login', 'dsh_browser_console',
   'dsh_browser_network', 'dsh_browser_network_request', 'dsh_browser_dialog', 'dsh_browser_wait_for_response', 'dsh_browser_assert',
   'dsh_browser_drag', 'dsh_browser_pointer', 'dsh_browser_doctor', 'dsh_browser_help', 'dsh_browser_do', 'dsh_browser_file_grant', 'dsh_browser_upload',
-  'dsh_browser_hover', 'dsh_browser_find', 'dsh_browser_locate', 'dsh_browser_state', 'dsh_browser_task_status', 'dsh_browser_login_status', 'dsh_browser_checkout_evidence', 'dsh_browser_reference_capture',
-  'dsh_browser_reference_reveal', 'dsh_browser_reference_list', 'dsh_browser_data_sources', 'dsh_browser_web_fetch', 'dsh_browser_web_fetch_batch', 'dsh_browser_fetch_json', 'dsh_browser_read_artifact',
+  'dsh_browser_hover', 'dsh_browser_find', 'dsh_browser_state', 'dsh_browser_task_status', 'dsh_browser_login_status', 'dsh_browser_checkout_evidence', 'dsh_browser_reference_capture',
+  'dsh_browser_reference_reveal', 'dsh_browser_reference_list', 'dsh_browser_data_sources', 'dsh_browser_web_fetch', 'dsh_browser_web_fetch_batch', 'dsh_browser_fetch_json',
   'dsh_browser_task_start', 'dsh_browser_task_status', 'dsh_browser_task_steer', 'dsh_browser_task_stop', 'dsh_browser_task_question', 'dsh_browser_task_answer',
 ]
 

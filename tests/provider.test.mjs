@@ -363,6 +363,7 @@ test('user actions from the host UI route into the session model', async () => {
   host.userAction({ type: 'reload', windowId: sid })
   await waitFor(() => host.events.reload >= 1)
 
+
   host.userAction({ type: 'closeTab', windowId: sid, viewId: tabs[1].id })
   await waitFor(async () => (await p.listTabs(sid)).length === 1)
 
@@ -670,6 +671,7 @@ test('click/type with a target locate in-page first', async () => {
   // Regression: typing with a target must NOT drop the text (it used to send
   // an empty insert when a target was present).
   assert.equal(host.events.insertText, 'hi', 'type with target still inserts the text')
+  assert.equal(host.events.press, 1, 'type does not replay the locate click on the top document')
   assert.deepEqual((await p.operationJournal.entries(sid)).at(-1).params, { text: 'hi', target: { by: 'css', value: '#in' } })
   await p.close(sid)
 })
@@ -713,6 +715,7 @@ test('type refuses without inserting when nothing editable has focus', async () 
   await p.close(sid)
 })
 
+
 test('scrape extracts items through static CSS fields', async () => {
   let lastExpr = ''
   const host = makeHost({
@@ -734,10 +737,10 @@ test('scrape extracts items through static CSS fields', async () => {
   assert.equal(r.items[0].url, 'https://a.example/1')
   assert.match(lastExpr, /div\.card/)
   assert.match(lastExpr, /a@href/)
-  assert.match(lastExpr, /const offset = 1/)
-  assert.match(lastExpr, /const limit = 1/)
+  assert.match(lastExpr, /const windowSkip = 1/)
+  assert.match(lastExpr, /const windowTake = 1/)
   await scrapePageOperation(p, sid, { item: 'div.card', fields: [{ name: 'title', selector: 'h3' }], limit: 0 })
-  assert.match(lastExpr, /const limit = 0/, 'limit zero stays zero so a caller can count matches without rows')
+  assert.match(lastExpr, /const windowTake = 0/, 'limit zero stays zero so a caller can count matches without rows')
   await p.close(sid)
 })
 

@@ -22,14 +22,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:99ab0b94fa57f181204abf735326d6351529c467f23e5df88b82836fc5f087b6",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:62e7ab14aee2f7600fe3be8c12581acd74bf8c3bc8688b838334b76d5e78acb8",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:bcd04784a2445b86c8ff7c4a1a353ff2ec3db8ed1b653c17c69d3245bc46fada",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":24,"degraded":1,"unavailable":2,"unknown":0},
+      "summary": {"available":23,"degraded":1,"unavailable":2,"unknown":0},
       "decisionChanges": {"sidebar.childTabs":"degraded:native-child-unavailable"},
       "carrierStatusChanges": {"sidebar.childTabs":"degraded"}
     },
@@ -52,14 +52,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:e73b0b37d84fed12de428b13a6a227717cf993cdfedbdefd9753bb7d0ba734ec",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:3f4a0a524b9bd6435268e99fa964f881209e9727bd4a755c99413a4bb5a8db45",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:95ff9b0b477cf296a358d1b6b7031e9924c888ef73020b8cc7462a69cd671fb5",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":24,"degraded":0,"unavailable":3,"unknown":0},
+      "summary": {"available":23,"degraded":0,"unavailable":3,"unknown":0},
       "decisionChanges": {"sidebar.childTabs":"unavailable:native-child-unavailable"},
       "carrierStatusChanges": {"sidebar.childTabs":"unavailable"}
     },
@@ -78,14 +78,14 @@
       "protocols": {"browserBridge":{"version":1,"methods":["acquire","onOpenRequested","release"],"errorCodes":[]}},
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:2b522928259343b45fec46b0d5de4bf35443ae06dd1615e9070c90ccb2c7ddba",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:d19b47d96b27c6a4b7ad1ba637f9b4b5ef1c74c04eaa6fc33604f6e3dc5185da",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:0ddd880c34294b0768cf6c7446939070d2a5d369421ef4e7f83fb997d8fbadda",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":22,"degraded":0,"unavailable":4,"unknown":1},
+      "summary": {"available":21,"degraded":0,"unavailable":4,"unknown":1},
       "decisionChanges": {
         "browser.takeover": "unknown:carrier-capability-unknown",
         "sidebar.nativeViews": "unavailable:native-surface-unavailable",
@@ -120,14 +120,14 @@
       "protocols": {},
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:1848ffe95cb20758a1909fe2591555e3c4b9f4d7a9c08e6559b79c109ad740b6",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:0a158618877d755c28483152ac1bcaa30baca0234ed9d20c080ca294433b795b",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:3c4d1527fcb885df9b7bf4fba8a5210345cade513f0f6d3e7259a65b701e0ee6",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":18,"degraded":0,"unavailable":2,"unknown":7},
+      "summary": {"available":17,"degraded":0,"unavailable":2,"unknown":7},
       "decisionChanges": {
         "panel.open": "unknown:carrier-capability-unknown",
         "panel.navigate": "unknown:carrier-capability-unknown",
@@ -175,14 +175,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:73a5585b1d89a8f13d5f3cace185bc54d8b4abfe25f320a388e56e1f1475c71f",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:00d383755203097ca63c0a3b1cebc252e966d3be82fdda1401b6fdebbe3b490d",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:94e7697db296eab5741b46f26779a33d8007f10e4af57f5f81a84ae4b25e8ae4",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":24,"degraded":0,"unavailable":3,"unknown":0},
+      "summary": {"available":23,"degraded":0,"unavailable":3,"unknown":0},
       "decisionChanges": {"maintenance.patch":"unavailable:host-official-unpatchable"},
       "carrierStatusChanges": {}
     },
@@ -209,14 +209,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:0e56a6032bee80dc7ece40511c09ce928c815c6cf1c74913c5cb6bce91a3265e",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:2b00f7d3ed202a8974b7d19d61833708d09936fdc6753e80d0cd25bbec91ab45",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:08293fb780610fb2450313cd2403f20690d63ecdd1ac81714764d7d6a44da024",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":25,"degraded":0,"unavailable":2,"unknown":0},
+      "summary": {"available":24,"degraded":0,"unavailable":2,"unknown":0},
       "decisionChanges": {},
       "carrierStatusChanges": {}
     },
@@ -238,14 +238,14 @@
       "protocols": {},
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:f246a1928e5f740aa4819567c3f60abe3e68e40187050f44ac46ec3d078cad64",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:0b8dbefeda4fe8994e81fbad6099d9378228352eb564ac818311d212a6af1d6c",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:a37ecec04f769b0af497250cf478982c1d2b527004af95b29d232156b85a72b5",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":18,"degraded":0,"unavailable":2,"unknown":7},
+      "summary": {"available":17,"degraded":0,"unavailable":2,"unknown":7},
       "decisionChanges": {
         "panel.open": "unknown:carrier-capability-unknown",
         "panel.navigate": "unknown:carrier-capability-unknown",
@@ -293,14 +293,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:dbcb5d64cf57ca753653fd0124b3000d93e619824cc63ae1a0a95500782b6808",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:09302d70f4b29192cf9b5836a327c3b5a59f8eff57acbaa2698a4c2d5d89e712",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:b10313de67e3031b47f0532da13d51ae9aa1a8f9afc3561d25b790aacaac158b",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":24,"degraded":0,"unavailable":3,"unknown":0},
+      "summary": {"available":23,"degraded":0,"unavailable":3,"unknown":0},
       "decisionChanges": {"maintenance.patch":"unavailable:host-third-party-readonly"},
       "carrierStatusChanges": {}
     },
@@ -319,14 +319,14 @@
       "protocols": {},
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:24963b6751defa224ec974a600ebb14c479d87f60c843b45f6d715b90994c22f",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:1726c4d594f508f1b8a5eab3ac297abb5951e1b09374bb3249dee686bf506941",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:538b32560a7a6b8adf74a3333297dfcf09e061d7db95e873bbd1c93378f18f7a",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":17,"degraded":0,"unavailable":6,"unknown":4},
+      "summary": {"available":16,"degraded":0,"unavailable":6,"unknown":4},
       "decisionChanges": {
         "panel.open": "unknown:carrier-capability-unknown",
         "panel.navigate": "unknown:carrier-capability-unknown",
@@ -371,18 +371,18 @@
       "protocols": {},
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:695c15a97632bfc7cffbd0e029d79d12d7a82cfae206c9c76d36bf7cbdab20e7",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:4ee0ae44fd1f37cbf167e61c81990ad4b5822ae3c9824fd768970b9ca8b0f7ac",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:749b698d5898f648a8b77f2cb9073b711db8661fd846cfc027a9686226d4610d",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":21,"degraded":0,"unavailable":6,"unknown":0},
+      "summary": {"available":20,"degraded":0,"unavailable":6,"unknown":0},
       "decisionChanges": {
-        "sidebar.acquire": "unavailable:carrier-capability-unavailable",
-        "sidebar.nativeViews": "unavailable:native-surface-unavailable",
-        "sidebar.childTabs": "unavailable:native-child-unavailable",
+        "sidebar.acquire": "unavailable:native-sidebar-host-not-applicable",
+        "sidebar.nativeViews": "unavailable:native-sidebar-host-not-applicable",
+        "sidebar.childTabs": "unavailable:native-sidebar-host-not-applicable",
         "maintenance.patch": "unavailable:host-web-patch-not-probed"
       },
       "carrierStatusChanges": {
@@ -404,6 +404,10 @@
         "webPanel.panel": "available",
         "webPanel.panel-navigation": "available",
         "webPanel.reference-service": "available",
+        "webPanel.cdp": "available",
+        "webPanel.liveSnapshot": "available",
+        "webPanel.interaction": "available",
+        "webPanel.referenceCapture": "available",
         "webPanel.visible-controllable-carrier": "available"
       }
     },
@@ -423,28 +427,22 @@
       "protocols": {},
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:262f7fed2b9f05cf134d9116be9313c18683394b71191013aff29e907295a914",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:904a21f9c0425dacbfb296109769fd73d73619dcde14fda1ed59d527a7587202",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:d66ce51d0d3fe950497fb523877f4c3b3ae18c6b87885620a42c138f81836837",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":11,"degraded":0,"unavailable":16,"unknown":0},
+      "summary": {"available":16,"degraded":0,"unavailable":10,"unknown":0},
       "decisionChanges": {
-        "browser.navigate": "unavailable:carrier-capability-unavailable",
-        "browser.observe": "unavailable:carrier-capability-unavailable",
         "browser.screenshot": "unavailable:carrier-capability-unavailable",
-        "browser.interaction": "unavailable:carrier-capability-unavailable",
-        "browser.executionEngine": "unavailable:carrier-capability-unavailable",
         "browser.download": "unavailable:carrier-capability-unavailable",
         "browser.auth": "unavailable:carrier-capability-unavailable",
         "browser.tabs": "unavailable:carrier-capability-unavailable",
-        "browser.session": "unavailable:carrier-capability-unavailable",
-        "reference.capture": "unavailable:carrier-capability-unavailable",
-        "sidebar.acquire": "unavailable:carrier-capability-unavailable",
-        "sidebar.nativeViews": "unavailable:native-surface-unavailable",
-        "sidebar.childTabs": "unavailable:native-child-unavailable",
+        "sidebar.acquire": "unavailable:native-sidebar-host-not-applicable",
+        "sidebar.nativeViews": "unavailable:native-sidebar-host-not-applicable",
+        "sidebar.childTabs": "unavailable:native-sidebar-host-not-applicable",
         "maintenance.patch": "unavailable:host-web-patch-not-probed"
       },
       "carrierStatusChanges": {
@@ -466,6 +464,10 @@
         "webPanel.panel": "available",
         "webPanel.panel-navigation": "available",
         "webPanel.reference-service": "available",
+        "webPanel.cdp": "available",
+        "webPanel.liveSnapshot": "available",
+        "webPanel.interaction": "available",
+        "webPanel.referenceCapture": "available",
         "webPanel.visible-controllable-carrier": "available",
         "chrome.cdp": "unavailable",
         "chrome.liveSnapshot": "unavailable",
@@ -500,22 +502,22 @@
       "protocols": {},
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:e5dea6de1bde61d84645b1669078a77a5ef476818ea533b9498ce1723187bac9",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:e06b60bc6434c1c7e8a6dc924586ff94149259edacdc05e9fc890be327108fc3",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:198db0616082fa707867029a87d24c9b5e255b5c9b952574c225fbf91c42f394",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":17,"degraded":0,"unavailable":9,"unknown":1},
+      "summary": {"available":16,"degraded":0,"unavailable":9,"unknown":1},
       "decisionChanges": {
         "panel.open": "unavailable:panel-unavailable",
         "panel.navigate": "unavailable:panel-unavailable",
         "reference.manual": "unavailable:carrier-capability-unavailable",
         "browser.takeover": "unknown:carrier-capability-unknown",
-        "sidebar.acquire": "unavailable:carrier-capability-unavailable",
-        "sidebar.nativeViews": "unavailable:native-surface-unavailable",
-        "sidebar.childTabs": "unavailable:native-child-unavailable",
+        "sidebar.acquire": "unavailable:native-sidebar-host-not-applicable",
+        "sidebar.nativeViews": "unavailable:native-sidebar-host-not-applicable",
+        "sidebar.childTabs": "unavailable:native-sidebar-host-not-applicable",
         "maintenance.patch": "unavailable:host-absent"
       },
       "carrierStatusChanges": {
@@ -537,6 +539,10 @@
         "webPanel.panel": "unavailable",
         "webPanel.panel-navigation": "unavailable",
         "webPanel.reference-service": "unavailable",
+        "webPanel.cdp": "unavailable",
+        "webPanel.liveSnapshot": "unavailable",
+        "webPanel.interaction": "unavailable",
+        "webPanel.referenceCapture": "unavailable",
         "webPanel.visible-controllable-carrier": "unavailable"
       }
     },
@@ -553,14 +559,14 @@
       "protocols": {},
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:4b6ba78bfa318ac8bf6234e4dc2febb762cbf8417aa50204485a9bf9ce98f091",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:383476cd44d53d58c873ff4d70c8dba46fba9320d4c3a6b3c510c33769076ad8",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:96bd39dba1dc8b5f8c91d8aa70b58424bda427a37efe4a2cf92da2b92fad5f9b",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":7,"degraded":0,"unavailable":6,"unknown":14},
+      "summary": {"available":6,"degraded":0,"unavailable":6,"unknown":14},
       "decisionChanges": {
         "panel.open": "unknown:carrier-capability-unknown",
         "panel.navigate": "unknown:carrier-capability-unknown",
@@ -576,9 +582,9 @@
         "browser.session": "unknown:carrier-capability-unknown",
         "browser.takeover": "unknown:carrier-capability-unknown",
         "reference.capture": "unknown:carrier-capability-unknown",
-        "sidebar.acquire": "unavailable:carrier-capability-unavailable",
-        "sidebar.nativeViews": "unavailable:native-surface-unavailable",
-        "sidebar.childTabs": "unavailable:native-child-unavailable",
+        "sidebar.acquire": "unavailable:native-sidebar-host-not-applicable",
+        "sidebar.nativeViews": "unavailable:native-sidebar-host-not-applicable",
+        "sidebar.childTabs": "unavailable:native-sidebar-host-not-applicable",
         "maintenance.patch": "unavailable:host-absent"
       },
       "carrierStatusChanges": {
@@ -636,14 +642,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:ecfa6ab3631cacc8c5ce73dfac6ee079bc43a6e939ef0fc1eb1e5d2feff80bc2",
-        "settingsHash": "sha256:3049b419fc652364d6ec50749a0aaad09b87a3ee84517fe7bdf14c2a764fdcba",
+        "revision": "sha256:6b6ae7c1fc51de71addb79dfe8b9b2eeee841625eec2228cee8916cee854f03e",
+        "settingsHash": "sha256:467b4d600f20f8a8a5b09774112f2da928a8f40035f7a5b7d8c84aa161a21f76",
         "capabilityHash": "sha256:5796a7b9584cd0eb10f05daf37e09e2b9a70a1d70a3e52e234fa31fcbc741926",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":25,"degraded":0,"unavailable":2,"unknown":0},
+      "summary": {"available":24,"degraded":0,"unavailable":2,"unknown":0},
       "decisionChanges": {},
       "carrierStatusChanges": {}
     },
@@ -667,14 +673,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:9d570100c96051e4f27d1dacf3530f23d6f9a925c30769944adabe816a2c4fbb",
-        "settingsHash": "sha256:7ba6b9b4e25bbab6ec69a71ff0ce5972ef9070c3b9ee1ebb497a6f538ad66d10",
+        "revision": "sha256:6a838ffadf2d8d5d71a3ceb4a665c6b4fc6955a3e887693ad7bb4b8dcc7bc09b",
+        "settingsHash": "sha256:6e3eb64a974844274d13698079e16baf1a861e33ab108dca1fed47c2d7b5aca9",
         "capabilityHash": "sha256:5796a7b9584cd0eb10f05daf37e09e2b9a70a1d70a3e52e234fa31fcbc741926",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":true,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":26,"degraded":0,"unavailable":1,"unknown":0},
+      "summary": {"available":25,"degraded":0,"unavailable":1,"unknown":0},
       "decisionChanges": {"browser.passwordFill":"available:carrier-capability-available"},
       "carrierStatusChanges": {}
     },
@@ -698,14 +704,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:7f742823fc716d9355af95e1d3d5166439a2354caa2306d5e7ec37522ee10bc6",
-        "settingsHash": "sha256:33ff74eb7454672b0a0e5c8233b1d48432ed9432325b17c612aa0896b9ce05dd",
+        "revision": "sha256:d73e9e14b03edcfce5f5bb2693aa89aca2dd898d77f295901a38d467d6442dbd",
+        "settingsHash": "sha256:774021351c27aa76cbe7bd2a3877e60bb5565f284bb5fb25ffee16d942c8dec6",
         "capabilityHash": "sha256:5796a7b9584cd0eb10f05daf37e09e2b9a70a1d70a3e52e234fa31fcbc741926",
         "gates": {"execute":false,"download":false,"credentialRead":true,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":24,"degraded":0,"unavailable":3,"unknown":0},
+      "summary": {"available":23,"degraded":0,"unavailable":3,"unknown":0},
       "decisionChanges": {"browser.download":"unavailable:download-gate-off"},
       "carrierStatusChanges": {}
     },
@@ -729,14 +735,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:43d68f7a079b08f08495b24e7f086df43cd177df02c69dcd90ccde52824255e9",
-        "settingsHash": "sha256:76ded1702eccfa4d76320baa383975ae1e98759a83007573c87cbb0675944d49",
+        "revision": "sha256:c6a6b8ac9c594e7f906fbe6bf96c78b14bdde183129b9d28e806f542bef35d1c",
+        "settingsHash": "sha256:efc3d18e795d04bd184de1bbb9ae8d88e54999441a9e789a76c9ae14294f2eac",
         "capabilityHash": "sha256:5796a7b9584cd0eb10f05daf37e09e2b9a70a1d70a3e52e234fa31fcbc741926",
         "gates": {"execute":false,"download":true,"credentialRead":false,"credentialWrite":true,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":24,"degraded":0,"unavailable":3,"unknown":0},
+      "summary": {"available":23,"degraded":0,"unavailable":3,"unknown":0},
       "decisionChanges": {"browser.auth":"unavailable:credential-read-gate-off"},
       "carrierStatusChanges": {}
     },
@@ -760,14 +766,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:70ec79d84a00ee1968569938f34646d5fa3b27555cec286ea0f97859201d58e1",
-        "settingsHash": "sha256:692ec5c0ef0dd5387ac70870e5a86f330bb1b015a5142f869756b68eb8f06eab",
+        "revision": "sha256:446434b0b0d4a9d4f6689e0bedd12ba946fe1e05db73d2fa43f0e96b12d968f1",
+        "settingsHash": "sha256:72b0eb96a81eedda3487fdde70d6ef8cfa7962706fb4a8b56596c0e359d0372a",
         "capabilityHash": "sha256:5796a7b9584cd0eb10f05daf37e09e2b9a70a1d70a3e52e234fa31fcbc741926",
         "gates": {"execute":false,"download":true,"credentialRead":true,"credentialWrite":false,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":24,"degraded":0,"unavailable":3,"unknown":0},
+      "summary": {"available":23,"degraded":0,"unavailable":3,"unknown":0},
       "decisionChanges": {"browser.auth":"unavailable:credential-write-gate-off"},
       "carrierStatusChanges": {}
     },
@@ -791,14 +797,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:009bcf73eee490c7622ac62dc0ccab804c6078ce10cc38b68f5a7222f052618d",
-        "settingsHash": "sha256:68fe2a89a91b7234569689087ad7e528e72c5d1a42a4536d9fb3951a5b0e6c29",
+        "revision": "sha256:ee67f0a2e030699ca7b21dedcb4de485eb1313f078f34856260638fd60c4009a",
+        "settingsHash": "sha256:9cdb01604735721d82f92e57e1e2d74597359d2e6681da355e2f654baf9c2580",
         "capabilityHash": "sha256:5796a7b9584cd0eb10f05daf37e09e2b9a70a1d70a3e52e234fa31fcbc741926",
         "gates": {"execute":false,"download":false,"credentialRead":false,"credentialWrite":false,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":23,"degraded":0,"unavailable":4,"unknown":0},
+      "summary": {"available":22,"degraded":0,"unavailable":4,"unknown":0},
       "decisionChanges": {"browser.download":"unavailable:download-gate-off","browser.auth":"unavailable:credential-read-gate-off"},
       "carrierStatusChanges": {}
     },
@@ -822,14 +828,14 @@
       },
       "policy": {
         "schema": "dsh.browser.policy/v1",
-        "revision": "sha256:c792f7cc791d4b829373b42d270b490d2a507107fc099b956bc0e51bf762f533",
-        "settingsHash": "sha256:46775bad9ac3352555c2b93e25edc7b152e0722a664268b5d70e4340b990d6d1",
+        "revision": "sha256:544ff07ba0ff94a314ed9d135d1109b11fa939417fa4dbf52a79f2fd4fc67503",
+        "settingsHash": "sha256:85dfe92183b2c179c4804d46ab14d68d073628365dc37af94eb52c21faf6d1da",
         "capabilityHash": "sha256:5796a7b9584cd0eb10f05daf37e09e2b9a70a1d70a3e52e234fa31fcbc741926",
         "gates": {"execute":false,"download":false,"credentialRead":true,"credentialWrite":false,"agentPasswordFill":false,"remoteView":false,"history":true},
         "browser": {"channel":"sidebar","headless":"auto","systemProfile":"plugin","quiet":false},
         "createdAt": "2026-01-01T00:00:01.000Z"
       },
-      "summary": {"available":23,"degraded":0,"unavailable":4,"unknown":0},
+      "summary": {"available":22,"degraded":0,"unavailable":4,"unknown":0},
       "decisionChanges": {"browser.download":"unavailable:download-gate-off","browser.auth":"unavailable:credential-write-gate-off"},
       "carrierStatusChanges": {}
     }

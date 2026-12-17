@@ -45,7 +45,8 @@ import { MissingSystemBrowserHost } from './missing-system-browser.ts'
 import { SettingsStore, settingsPath } from '../host/settings-store.ts'
 import { sameOrigin } from '../host/origin-admission.ts'
 import { authenticatedRoute, pairedRoute, isDirectLoopback, type BrowserConnection, type BrowserPairingConnection, type BrowserHttpHandler } from '../host/authenticated-route.ts'
-import { registerWebPanelManualNavigation } from '../host/surface-state.ts'
+import { WebPanelAutomationHub } from '../host/web-panel-automation.ts'
+import { WebPanelProvider } from '../host/web-panel-provider.ts'
 import { GUEST_ROUTE, handleGuest } from '../host/guest-route.ts'
 import { resolveSessionHandle, sessionWireId, type BrowserTabWireId } from '../browser/handles.ts'
 import { handleBridgeStatus, handlePreviewFrame, handlePreviewSessions, BRIDGE_STATUS_ROUTE, PREVIEW_ROUTE, PREVIEW_SESSIONS_ROUTE } from './preview-route.ts'
@@ -55,8 +56,8 @@ import { readHostExtensionStatus } from './profile-extension.ts'
 import { readBridgeEndpoint } from './bridge-endpoint.ts'
 import { runBridgeAction } from './bridge-install.ts'
 import { prepareBridgeMaintenance } from './bridge-maintenance.ts'
-import { automaticMaintenanceSupported, commitAutomaticMaintenance, maintenanceRetryable, readAutomaticMaintenance, startAutomaticMaintenance } from './automatic-maintenance.ts'
-import { AUTOMATIC_MAINTENANCE_ROUTE, createAutomaticMaintenanceHandler } from './maintenance-route.ts'
+import { maintenanceRetryable, readAutomaticMaintenance } from './automatic-maintenance.ts'
+import { AUTOMATIC_MAINTENANCE_ROUTE, automaticMaintenanceRouteDeps, createAutomaticMaintenanceHandler } from './maintenance-route.ts'
 import { HOST_PATCH_ROUTE, createHostPatchMaintenance, servedClientModules, servedSidebarPackage } from './host-patch-maintenance.ts'
 import { planMaintenance } from './maintenance-orchestrator.ts'
 import { hostProfile } from '../compat/host-profile.ts'
@@ -68,7 +69,7 @@ import { handleCredentialsRequest } from './credential-vault-route.ts'
 import { handleCookieStatusRequest } from './cookie-status-route.ts'
 
 import { installReferenceRoutes } from './entry-reference-routes.ts'
-import { installSurfaceCoordinationRoutes } from './entry-surface-routes.ts'
+import { installSurfaceCoordinationRoutes, installWebPanelAutomationRoute } from './entry-surface-routes.ts'
 import { createPanelReferenceService } from './entry-reference-service.ts'
 import { watchCarrierSettingsFile } from './entry-settings-watch.ts'
 import { installReferenceCapture } from './entry-reference-capture.ts'
@@ -87,7 +88,8 @@ import { CARRIER_REFRESH_MIN_INTERVAL_MS, handleRuntimeProvision, handleRuntimeS
 import { COMPAT_REPORT_ROUTE, handleCompatReport } from './compat-route.ts'
 import { AUDIT_ROUTE, handleAudit } from './audit-route.ts'
 import { PersistentAuditStore } from './persistent-audit.ts'
-import { buildTelemetrySnapshot, sharedTelemetryStore, telemetryEventFromReceipt } from './telemetry-store.ts'
+import { buildTelemetrySnapshot, sharedTelemetryStore } from './telemetry-store.ts'
+import { recordTelemetryReceipt } from './telemetry-auto-upload.ts'
 import { registerTelemetrySummaryProvider } from '../browser/telemetry-link.ts'
 import { browserInvocations } from '../browser/invocation.ts'
 import { browserAudit } from '../browser/audit.ts'
@@ -197,10 +199,7 @@ export function apply(ctx: Context & { browser: BrowserRuntime }, config: Config
   ctx.effect(() => registerTelemetrySummaryProvider(() => buildTelemetrySnapshot(7, telemetry, settings.get().telemetry.enabled)), 'dsh-builtin-browser: telemetry summary')
   browserInvocations.setPersistence(receipt => {
     const current = settings.get()
-    if (current.telemetry.enabled) {
-      const event = telemetryEventFromReceipt(receipt)
-      if (event !== undefined) telemetry.append(event)
-    }
+    recordTelemetryReceipt(receipt, current, telemetry)
     const audit = current.audit
     if (!audit.persist || !browserAudit.isEnabled()) return
     persistentAudit.updateLimits(audit)
@@ -210,6 +209,10 @@ export function apply(ctx: Context & { browser: BrowserRuntime }, config: Config
   const capabilityHash = compatibilityHashReader()
   ctx.effect(() => () => capabilityHash.dispose(), 'dsh-builtin-browser: compatibility capability hash')
   const execution = new SettingsExecutionAuthority({ settings: () => settings.get(), capabilityHash: capabilityHash.read })
+
+  // One process-local hub joins tool calls to the trusted Web client and its sandboxed sidebar guest.
+  const webPanelAutomation = new WebPanelAutomationHub()
+  ctx.effect(() => () => webPanelAutomation.dispose(), 'dsh-builtin-browser: web sidebar automation hub')
 
   /**
    * The provider currently serving `ctx.browser`, kept for diagnostics only.
@@ -260,12 +263,16 @@ export function apply(ctx: Context & { browser: BrowserRuntime }, config: Config
         else panel.host.dispose()
       })
   }
+  const webPanelProvider = process.versions.electron === undefined && runningTauriRuntime() === undefined
+    ? new WebPanelProvider(webPanelAutomation, { snapshotMaxElements: config.snapshotMaxElements })
+    : undefined
   const unregisterPanel = ctx.browser.registerPanelProvider(async () => {
     const selected = settings.get().browser
     if ((selected.channel === 'edge' || selected.channel === 'chrome') && selected.systemProfile === 'user') {
       if (!isPreferredCarrier(adoptedCarrier) || !referenceProvider) throw new Error('Selected personal-browser carrier is unavailable; no sidebar fallback.')
       return referenceProvider
     }
+    if (webPanelProvider !== undefined) return webPanelProvider
     if (panelOpening === undefined) {
       const opening = (async () => {
         const host = await DesktopBridgeViewHost.discover(sessionId, () => execution.live().preferences.ui.quiet)
@@ -598,10 +605,11 @@ export function apply(ctx: Context & { browser: BrowserRuntime }, config: Config
       // The headless mode rides along so a display-less host (systemd, container, SSH-only server)
       // still gets a working browser instead of "exited immediately after launch" — issue #32.
       ;(globalThis as unknown as Record<string, unknown>).__dshBrowserCarrier = 'launched-plugin-profile'
-      // Plugin-owned automation starts hidden whenever a display exists. An explicit visible open
-      // or a human takeover can still reveal the same window; hiding it is the default, not a
-      // process-wide claim that no person is present. Without a display the launch itself is headless.
-      const quiet = () => true
+      // Quiet is a live user setting, not a property of the external-browser carrier. The host
+      // reads it at launch/page-creation time: quiet mode parks windows off-screen, while turning
+      // it off makes the next windowed open visible. `browser.headless` alone decides whether the
+      // process has a window at all.
+      const quiet = () => settings.get().ui.quiet
       const managed = new SystemBrowserViewHost(detected, profileDir, [], !persist ? profileDir : undefined,
         undefined, settings.get().browser.headless, quiet,
         undefined, { managed: true })
@@ -633,9 +641,7 @@ export function apply(ctx: Context & { browser: BrowserRuntime }, config: Config
     if (typeof injectPreview !== 'function') return
     try {
       injectPreview(['webServer', 'browser'], (host) => {
-        if (process.versions.electron === undefined) {
-          host.effect(() => registerWebPanelManualNavigation())
-        }
+        installWebPanelAutomationRoute(host, ctx, webPanelAutomation)
         const browser = (ctx as unknown as { browser?: PreviewBrowser }).browser
         if (browser === undefined) return
         host.effect(() => host.webServer.register({
@@ -755,20 +761,9 @@ export function apply(ctx: Context & { browser: BrowserRuntime }, config: Config
           kind: 'exact', path: HOST_PATCH_ROUTE, auth: 'required',
           handler: authenticated(ctx, hostPatchMaintenance),
         }, 'dsh-builtin-browser: Web host patch maintenance'))
-        const automaticMaintenance = createAutomaticMaintenanceHandler({
-          supported: () => automaticMaintenanceSupported(),
-          // Windows quits through the Desktop's own menu, opened by the panel; macOS through its Quit Apple event.
-          quit: () => process.platform === 'win32' ? 'menu' : 'self',
-          busy: () => bridgeActionRunning,
-          read: () => readAutomaticMaintenance(),
-          commit: async id => { await commitAutomaticMaintenance(id) },
-          start: async (action, options) => {
-            const root = findDesktopInstall()
-            if (root === undefined) throw new Error(`no verified DSH Desktop installation was found: ${detectDesktopShell().reason}`)
-            return await runWithManualBridgePreference('install', patch => settings.update(patch),
-              async () => await startAutomaticMaintenance(action, root, options))
-          },
-        })
+        const automaticMaintenance = createAutomaticMaintenanceHandler(automaticMaintenanceRouteDeps({
+          busy: () => bridgeActionRunning, updatePreference: patch => settings.update(patch),
+        }))
         host.effect(() => host.webServer.register({
           kind: 'exact', path: AUTOMATIC_MAINTENANCE_ROUTE, auth: 'required',
           handler: authenticated(ctx, automaticMaintenance),
@@ -843,6 +838,7 @@ export function apply(ctx: Context & { browser: BrowserRuntime }, config: Config
             : 'bundled',
           fallbackReason: () => adoptedCarrier instanceof PreferredBrowserViewHost ? adoptedCarrier.fallbackReason : undefined,
           systemConnection: () => adoptedCarrier instanceof PreferredBrowserViewHost ? adoptedCarrier.fallback.connectionStatus?.() : adoptedCarrier instanceof SystemBrowserViewHost ? adoptedCarrier.connectionStatus() : undefined,
+          webSidebar: () => process.versions.electron === undefined && runningTauriRuntime() === undefined,
           hasBinary: hasElectronRuntime,
           provision: provisionSnapshot,
           bridgeError: () => DesktopBridgeViewHost.compatibilityError(),
@@ -918,7 +914,7 @@ export function apply(ctx: Context & { browser: BrowserRuntime }, config: Config
             pluginVersion: PLUGIN_VERSION,
             collect: options => collectCompatibilityFacts({
               ...options,
-              ...process.versions.electron === undefined ? {
+              ...process.versions.electron === undefined && runningTauriRuntime() === undefined ? {
                 web: true,
                 webPanelPresent: true,
                 webPatchable: (() => {

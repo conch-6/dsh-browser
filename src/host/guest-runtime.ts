@@ -2,9 +2,10 @@ import { guestReferenceHandlerScript } from '../browser-reference/page-script.ts
 import { guestStorageScript, type GuestStorageConfig } from './guest-storage-runtime.ts'
 import { guestCssRuntimeScript } from './guest-css-runtime.ts'
 import { GUEST_ACCESS_PARAM, GUEST_DOWNLOAD_PARAM, GUEST_ROUTE } from '../../assets/browser-policy.mjs'
+import { autofillInpageScript } from '../browser/autofill-inpage-script.ts'
 
 /** Early, self-contained interception for documents served from the guest proxy. */
-export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig, referrerPolicy = '', accessToken = ''): string {
+export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig, referrerPolicy = '', accessToken = '', mintedId = ''): string {
   return `(() => {
   if (window.__dshGuestRuntime) return;
   window.__dshGuestRuntime = true;
@@ -13,6 +14,15 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
   const downloadParam = ${JSON.stringify(GUEST_DOWNLOAD_PARAM)};
   const accessParam = ${JSON.stringify(GUEST_ACCESS_PARAM)};
   const attempt = fn => { try { return fn(); } catch {} };
+  attempt(() => {
+    // A sandboxed opaque guest exposes IndexedDB on Chromium but open() then throws a
+    // SecurityError. Feature-detection fallbacks key off the API being absent, so hiding it is
+    // more compatible than leaving a guaranteed-throwing object behind.
+    for (const name of ['indexedDB', 'webkitIndexedDB', 'mozIndexedDB', 'msIndexedDB']) {
+      try { Object.defineProperty(window, name, { configurable: true, writable: true, value: undefined }); }
+      catch { try { window[name] = undefined; } catch {} }
+    }
+  });
   attempt(() => {
     const cache = { match: async () => undefined, matchAll: async () => [], keys: async () => [],
       add: async () => {}, addAll: async () => {}, put: async () => {}, delete: async () => false };
@@ -23,11 +33,17 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
   ${storage === undefined ? '' : 'attempt(() => { ' + guestStorageScript(storage, 'accessToken') + ' });'}
   const storageContext = ${JSON.stringify(storage?.context ?? '')};
   let accessToken = ${JSON.stringify(accessToken).replace(/</gu, '\\u003c')};
+  const mobileLayout = attempt(() => new URL(location.href).searchParams.get('mobile') === '1') === true;
+  if (mobileLayout) attempt(() => {
+    const mobileUserAgent = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+    Object.defineProperty(window.navigator, 'userAgent', { configurable: true, get: () => mobileUserAgent });
+  });
   const contextual = value => {
-    if (!storageContext && !accessToken) return value;
+    if (!storageContext && !accessToken && !mobileLayout) return value;
     const url = new URL(value, location.href);
     if (storageContext) url.searchParams.set('storage-context', storageContext);
     if (accessToken) url.searchParams.set(accessParam, accessToken);
+    if (mobileLayout) url.searchParams.set('mobile', '1');
     return value.startsWith('/') ? url.pathname + url.search + url.hash : url.href;
   };
   const realURL = value => {
@@ -60,6 +76,42 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
     } catch { return value; }
   };
   window.__dshGuestToProxy = toProxy;
+  const locationFacade = {
+    assign: value => location.assign(toProxy(value)),
+    replace: value => location.replace(toProxy(value)),
+    toString: () => real,
+  };
+  const realParts = () => new URL(real);
+  const navigatePart = (part, value) => {
+    const url = realParts();
+    url[part] = String(value);
+    location.assign(toProxy(url.href));
+  };
+  for (const part of ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) {
+    Object.defineProperty(locationFacade, part, {
+      configurable: true,
+      enumerable: true,
+      get: () => realParts()[part],
+      set: value => navigatePart(part, value),
+    });
+  }
+  Object.defineProperty(locationFacade, 'origin', { configurable: true, enumerable: true, get: () => realParts().origin });
+  Object.defineProperty(locationFacade, 'href', {
+    configurable: true,
+    enumerable: true,
+    get: () => real,
+    set: value => location.assign(toProxy(value)),
+  });
+  // Chromium's Location object is unforgeable, so proxied scripts are source-rewritten to use
+  // this facade for direct location reads and navigation. The facade itself deliberately uses
+  // the native methods after converting the target back into the proxy.
+  window.__dshGuestLocation = locationFacade;
+  attempt(() => {
+    window.__dshGuestWindow = new Proxy({}, {
+      get: (_, key) => key === 'location' ? locationFacade : Reflect.get(window, key),
+      has: (_, key) => key === 'location' || key in window,
+    });
+  });
   const policies = ['no-referrer', 'no-referrer-when-downgrade', 'origin', 'origin-when-cross-origin', 'same-origin', 'strict-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
   const referrerPolicy = override => {
     if (policies.includes(override)) return override;
@@ -171,6 +223,13 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
         return result;
       }
       const next = attempt(() => realURL(url));
+      // A document can never history-navigate across origins in a real browser, and the
+      // proxy document's effective origin is its upstream one: rewriting the upstream
+      // origin here is how a hostile page would impersonate another site, so it throws
+      // the same SecurityError instead of moving the tracked real URL onto it.
+      if (next !== undefined && next.origin !== new URL(real).origin) {
+        throw typeof DOMException === 'function' ? new DOMException('Cannot pushState or replaceState to a different origin', 'SecurityError') : new Error('Cannot pushState or replaceState to a different origin');
+      }
       const result = original.call(this, state, title, toProxy(url));
       if (next && /^https?:$/.test(next.protocol)) real = next.href;
       report(reason);
@@ -178,9 +237,36 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
     };
   });
   let loadId;
-  const documentId = String(Date.now()) + ':' + String(Math.random());
+  const mintedDocumentId = ${JSON.stringify(mintedId)};
+  const documentId = mintedDocumentId !== '' ? mintedDocumentId : String(Date.now()) + ':' + String(Math.random());
   let referenceRequestId = 0;
   const reference = ${guestReferenceHandlerScript()};
+  const cloneAutomationValue = value => {
+    if (value === undefined) return null;
+    if (typeof value === 'number' && !Number.isFinite(value)) return String(value);
+    if (typeof value === 'bigint') return String(value);
+    try {
+      const text = JSON.stringify(value);
+      return text === undefined ? null : JSON.parse(text);
+    } catch {
+      try { return String(value); } catch { return null; }
+    }
+  };
+  const runAutomation = spec => {
+    if (!spec || typeof spec.script !== 'string' || spec.script.length === 0 || spec.script.length > 200000) throw new Error('invalid automation script');
+    const args = Array.isArray(spec.args) ? spec.args.slice(0, 20) : [];
+    const body = /^\s*return\b/.test(spec.script) ? spec.script : 'return (' + spec.script + ')';
+    let value;
+    try {
+      value = Function(body).apply(null, args);
+    } catch (error) {
+      return { exception: String(error && error.stack || error).slice(0, 2000) };
+    }
+    return Promise.resolve(value).then(
+      resolved => ({ value: cloneAutomationValue(resolved) }),
+      error => ({ exception: String(error && error.stack || error).slice(0, 2000) }),
+    );
+  };
   const autoFilledPasswords = new WeakSet();
   const fillLogin = spec => {
     const passwords = [...document.querySelectorAll('input[type="password"]')].filter(input => !input.disabled && !input.readOnly);
@@ -223,7 +309,25 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
     const entry = attempt(() => performance.getEntriesByType && performance.getEntriesByType('navigation')[0]);
     return entry && typeof entry.type === 'string' ? entry.type : undefined;
   };
+  attempt(() => window.addEventListener('keydown', event => {
+    if (event.isTrusted !== true || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const key = String(event.key || '').toLowerCase();
+    let shortcut;
+    if (key === 'f') shortcut = 'find';
+    else if (key === '+' || key === '=') shortcut = 'zoom-in';
+    else if (key === '-' || key === '_') shortcut = 'zoom-out';
+    else if (key === '0') shortcut = 'zoom-reset';
+    if (shortcut === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    parent.postMessage({ type: 'dsh.browser.guest.chrome.shortcut', shortcut }, '*');
+  }, true));
   const report = (reason) => attempt(() => {
+    // A nested guest's parent is another embedder, not the browser chrome, and the chrome ignores
+    // reports whose source is not the owned frame. Emitting one anyway would hand this document's
+    // server-minted identity to the embedder, which could then claim it for its own frame — the
+    // identity is exactly what the chrome verifies credential decisions against.
+    if (typeof parent !== 'undefined' && typeof top !== 'undefined' && parent !== top) return;
     const navigationType = navType();
     parent.postMessage({
       type: 'dsh.browser.guest.navigation',
@@ -236,6 +340,148 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
       ...(navigationType ? { navigationType } : {}),
     }, '*');
   });
+  const findState = { query: '', active: 0, ranges: [], matches: 0, dirty: false };
+  const clearFindHighlights = () => {
+    attempt(() => {
+      if (window.CSS && CSS.highlights) {
+        CSS.highlights.delete('dsh-browser-find');
+        CSS.highlights.delete('dsh-browser-find-current');
+      }
+    });
+  };
+  const collectFindRanges = query => {
+    const needle = String(query || '').toLowerCase().replace(/\\u03c2/gu, '\\u03c3');
+    const ranges = [];
+    if (!needle || !document.body) return { ranges, matches: 0 };
+    let matches = 0;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const element = node.parentElement;
+        if (!element || element.closest('script,style,noscript,template,[hidden],[aria-hidden="true"]')) return NodeFilter.FILTER_REJECT;
+        if (typeof element.checkVisibility === 'function' && !element.checkVisibility({ checkVisibilityCSS: true })) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const raw = String(node.data || '');
+      let text = '';
+      const starts = [];
+      const ends = [];
+      for (let at = 0; at < raw.length;) {
+        const character = String.fromCodePoint(raw.codePointAt(at));
+        const folded = character.toLowerCase().replace(/\\u03c2/gu, '\\u03c3');
+        for (let offset = 0; offset < folded.length; offset++) {
+          starts[text.length + offset] = at;
+          ends[text.length + offset + 1] = at + character.length;
+        }
+        text += folded;
+        at += character.length;
+      }
+      starts[text.length] = raw.length;
+      let at = 0;
+      while (at <= text.length) {
+        const index = text.indexOf(needle, at);
+        if (index < 0) break;
+        matches += 1;
+        if (ranges.length < 1000) {
+          const range = document.createRange();
+          range.setStart(node, starts[index] ?? 0);
+          range.setEnd(node, ends[index + needle.length] ?? raw.length);
+          ranges.push(range);
+        }
+        at = index + Math.max(1, needle.length);
+      }
+    }
+    return { ranges, matches };
+  };
+  const paintFindHighlights = (ranges, active) => {
+    attempt(() => {
+      if (!window.CSS || !CSS.highlights || typeof Highlight === 'undefined') return;
+      let style = document.getElementById('dsh-browser-find-style');
+      if (!style) {
+        style = document.createElement('style');
+        style.id = 'dsh-browser-find-style';
+        style.textContent = '::highlight(dsh-browser-find){background-color:rgba(255,213,79,.45);color:inherit}::highlight(dsh-browser-find-current){background-color:rgba(255,143,0,.75);color:inherit}';
+        (document.head || document.documentElement).appendChild(style);
+      }
+      const inactive = ranges.filter((range, index) => index + 1 !== active);
+      const current = active > 0 && ranges[active - 1] ? [ranges[active - 1]] : [];
+      CSS.highlights.set('dsh-browser-find', new Highlight(...inactive));
+      CSS.highlights.set('dsh-browser-find-current', new Highlight(...current));
+    });
+  };
+  const performFind = spec => {
+    const query = String(spec && spec.query || '').slice(0, 512);
+    const direction = spec && spec.direction === 'backward' ? 'backward' : 'forward';
+    clearFindHighlights();
+    if (!query) {
+      findState.query = '';
+      findState.active = 0;
+      findState.ranges = [];
+      findState.matches = 0;
+      findState.dirty = false;
+      attempt(() => window.getSelection()?.removeAllRanges());
+      return { matches: 0, active: 0 };
+    }
+    const foundRanges = findState.query === query && findState.dirty !== true && spec.restart !== true
+      ? { ranges: findState.ranges, matches: findState.matches }
+      : collectFindRanges(query);
+    if (foundRanges.matches === 0) {
+      findState.query = query;
+      findState.active = 0;
+      findState.ranges = [];
+      findState.matches = 0;
+      findState.dirty = false;
+      return { matches: 0, active: 0 };
+    }
+    const previousActive = spec.restart === true ? 0 : findState.query === query ? findState.active : 0;
+    if (spec.restart === true) attempt(() => window.getSelection()?.removeAllRanges());
+    const selected = typeof window.find === 'function' && window.find(query, false, direction === 'backward', true);
+    if (!selected) {
+      findState.query = query;
+      findState.active = 0;
+      findState.ranges = foundRanges.ranges;
+      findState.matches = foundRanges.matches;
+      findState.dirty = false;
+      return { matches: foundRanges.matches, active: 0 };
+    }
+    let active = 0;
+    const selection = window.getSelection();
+    const selectedRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
+    if (selectedRange) {
+      for (let index = 0; index < foundRanges.ranges.length; index++) {
+        try {
+          if (selectedRange.compareBoundaryPoints(Range.END_TO_END, foundRanges.ranges[index]) === 0
+            && selectedRange.compareBoundaryPoints(Range.START_TO_START, foundRanges.ranges[index]) === 0) {
+            active = index + 1;
+            break;
+          }
+        } catch {}
+      }
+    }
+    if (!active) {
+      active = previousActive > 0
+        ? ((previousActive - 1 + (direction === 'backward' ? -1 : 1) + foundRanges.matches) % foundRanges.matches) + 1
+        : direction === 'backward' ? foundRanges.matches : 1;
+    }
+    findState.query = query;
+    findState.active = active;
+    findState.ranges = foundRanges.ranges;
+    findState.matches = foundRanges.matches;
+    findState.dirty = false;
+    paintFindHighlights(foundRanges.ranges, active);
+    return { matches: foundRanges.matches, active };
+  };
+  const stopFind = () => {
+    findState.query = '';
+    findState.active = 0;
+    findState.ranges = [];
+    findState.matches = 0;
+    findState.dirty = false;
+    clearFindHighlights();
+    attempt(() => window.getSelection()?.removeAllRanges());
+    return { matches: 0, active: 0 };
+  };
   attempt(() => window.addEventListener('message', event => {
     if (event.source !== parent || !event.data) return;
     if (event.data.type === 'dsh.browser.guest.access') {
@@ -264,9 +510,11 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
         const current = new URL(real), source = new URL(data.url);
         current.hash = ''; source.hash = '';
         if (current.href !== source.href || document.readyState === 'loading') throw new Error('source document is not ready');
-        if (!data.spec || typeof data.spec !== 'object' || Array.isArray(data.spec) || !['text', 'highlight', 'element', 'summary', 'autofill'].includes(data.operation)) throw new Error('invalid reference command');
-        if (!['element', 'autofill'].includes(data.operation) && (!Number.isSafeInteger(data.spec.maxChars) || data.spec.maxChars <= 0
+        if (!data.spec || typeof data.spec !== 'object' || Array.isArray(data.spec) || !['text', 'highlight', 'element', 'summary', 'autofill', 'find', 'stopFind', 'automation'].includes(data.operation)) throw new Error('invalid reference command');
+        if (!['element', 'autofill', 'find', 'stopFind', 'automation'].includes(data.operation) && (!Number.isSafeInteger(data.spec.maxChars) || data.spec.maxChars <= 0
           || data.spec.maxChars > 2000000 || typeof data.spec.legacy !== 'boolean')) throw new Error('invalid text specification');
+        if (data.operation === 'find' && (typeof data.spec.query !== 'string' || data.spec.query.length > 512
+          || !['forward', 'backward', undefined].includes(data.spec.direction))) throw new Error('invalid find specification');
         if (data.operation === 'element' && (!['image', 'table'].includes(data.spec.kind)
           || !data.spec.anchor || typeof data.spec.anchor !== 'object' || Array.isArray(data.spec.anchor))) throw new Error('invalid element specification');
         if (data.operation === 'highlight' && (!Number.isSafeInteger(data.spec.start) || !Number.isSafeInteger(data.spec.end)
@@ -275,20 +523,30 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
           || data.spec.username.length > 512 || data.spec.password.length > 1024)) throw new Error('invalid autofill specification');
         const value = data.operation === 'summary'
           ? { url: real, title: String(document.title || '').slice(0, 1000), snapshotHint: reference('text', { maxChars: 1500, legacy: false }).text, fresh: true }
-          : data.operation === 'autofill' ? fillLogin(data.spec) : reference(data.operation, data.spec);
-        if (data.operation === 'autofill') data.spec.password = '';
-        parent.postMessage({ ...ack, ok: true, value }, event.origin);
+          : data.operation === 'automation' ? runAutomation(data.spec)
+            : data.operation === 'autofill' ? fillLogin(data.spec)
+              : data.operation === 'find' ? performFind(data.spec)
+                : data.operation === 'stopFind' ? stopFind() : reference(data.operation, data.spec);
+        Promise.resolve(value).then(resolved => {
+          if (data.operation === 'autofill') data.spec.password = '';
+          parent.postMessage({ ...ack, ok: true, value: resolved }, event.origin);
+        }, error => {
+          if (data.operation === 'autofill') data.spec.password = '';
+          parent.postMessage({ ...ack, ok: false, reason: String(error).slice(0, 200) }, event.origin);
+        });
       } catch (error) { parent.postMessage({ ...ack, ok: false, reason: String(error).slice(0, 200) }, event.origin); }
     } else if (event.data.type === 'dsh.browser.guest.history') {
       if (event.data.delta === -1) history.back();
       else if (event.data.delta === 1) history.forward();
+    } else if (event.data.type === 'dsh.browser.guest.stop') {
+      attempt(() => window.stop());
     }
   }));
   attempt(() => window.addEventListener('DOMContentLoaded', () => report('ready')));
   attempt(() => window.addEventListener('pageshow', event => { if (event && event.persisted) report('pageshow'); }));
   attempt(() => window.addEventListener('popstate', () => {
     const next = attempt(() => realURL(location.href));
-    if (next) real = next.href;
+    if (next && next.origin === attempt(() => new URL(real).origin)) real = next.href;
     report('pop');
   }));
   attempt(() => {
@@ -352,6 +610,8 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
     const rewriteResource = node => {
       if (!node || node.nodeType !== 1) return;
       if (node.tagName === 'LINK' && node.hasAttribute('integrity')) node.removeAttribute('integrity');
+      // opaque media elements use CORS so Chromium never applies no-cors ORB to valid proxied bytes.
+      if (/^(?:IMG|VIDEO|AUDIO|SOURCE)$/.test(node.tagName) && !node.hasAttribute('crossorigin')) node.setAttribute('crossorigin', 'anonymous');
       if (String(node.getAttribute('crossorigin') || '').trim().toLowerCase() === 'use-credentials') node.setAttribute('crossorigin', 'anonymous');
       rewriteStyleText(node);
       const attributes = /^(A|FORM)$/.test(node.tagName) ? ['style'] : ['src', 'href', 'srcset', 'poster', 'style'];
@@ -434,6 +694,9 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
       };
     });
     const observer = new MutationObserver(records => {
+      const findStyle = node => node && node.id === 'dsh-browser-find-style';
+      if (records.some(record => !(record.type === 'childList'
+        && [...(record.addedNodes || []), ...(record.removedNodes || [])].every(findStyle)))) findState.dirty = true;
       for (const record of records) attempt(() => {
         if (record.type === 'attributes') rewriteResource(record.target);
         else if (record.type === 'characterData') rewriteStyleText(record.target.parentNode);
@@ -442,6 +705,8 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
     });
     observer.observe(document, { childList: true, subtree: true, attributes: true, characterData: true,
       attributeFilter: ['src', 'href', 'srcset', 'poster', 'action', 'style', 'integrity', 'crossorigin', 'download'] });
+    const findVisibilityObserver = new MutationObserver(() => { findState.dirty = true });
+    findVisibilityObserver.observe(document, { subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'class', 'style'] });
     rewriteTree(document.documentElement);
   });
   attempt(() => document.addEventListener('click', event => {
@@ -485,7 +750,9 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
   };
   const credentialSnapshot = scope => {
     const inputs = credentialInputs(scope);
-    const passwords = inputs.filter(input => String(input.type || '').toLowerCase() === 'password' && !input.disabled && !input.readOnly && input.value !== '');
+    const pair = inputs.filter(input => String(input.type || '').toLowerCase() === 'password' && !input.disabled && !input.readOnly && input.value !== '');
+    // A sign-up form with a matching confirmation field carries one password, not two.
+    const passwords = pair.length === 2 && pair[0].value === pair[1].value ? [pair[0]] : pair;
     if (passwords.length !== 1) return undefined;
     const password = passwords[0];
     if (autoFilledPasswords.has(password)) return undefined;
@@ -664,5 +931,6 @@ export function guestRuntimeScript(pageUrl: string, storage?: GuestStorageConfig
       if (!attempt(() => prepareForm(this))) return submit.call(this);
     };
   });
+  ${autofillInpageScript({ transport: 'postmessage', token: 'sidebar-proxied', capture: 'partial', extras: '{ loadId, documentId }', proxyRoute: GUEST_ROUTE })}
 })();`;
 }

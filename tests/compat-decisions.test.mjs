@@ -95,10 +95,9 @@ test('unknown facts stay unknown and expose explicit non-automatic fallback', ()
     system: { chrome: { detected: true }, edge: { detected: false }, electron: { detected: false } },
     webPanelPresent: true,
   })
-  const fallback = compileCompatibilityDecision(BROWSER_FEATURE_MAP.get('browser.navigate'), withPanel.inventory, withPanel.policy)
-  assert.equal(fallback.status, 'unknown')
-  assert.equal(fallback.fallback?.carrier, 'webPanel')
-  assert.equal(fallback.fallback?.automatic, false)
+  const automatedPanel = compileCompatibilityDecision(BROWSER_FEATURE_MAP.get('browser.navigate'), withPanel.inventory, withPanel.policy)
+  assert.equal(automatedPanel.status, 'available')
+  assert.equal(automatedPanel.fallback, undefined)
 })
 
 test('manual panel unknowns keep the unknown reason instead of the terminal panel-unavailable code', () => {
@@ -120,6 +119,36 @@ test('manual panel features degrade explicitly when there is no panel host', () 
   assert.equal(decision.status, 'unavailable')
   assert.equal(decision.reasonCode, 'panel-unavailable')
   assert.equal(decision.userAction, 'choose-chrome')
+})
+
+test('web hosts classify native sidebar capabilities as structurally not applicable', () => {
+  const { inventory, policy } = fixture({
+    shell: { kind: 'none', patchable: false },
+    web: true,
+    scope: {},
+    webPanelPresent: true,
+  })
+  for (const feature of ['sidebar.acquire', 'sidebar.nativeViews', 'sidebar.childTabs']) {
+    const decision = compileCompatibilityDecision(BROWSER_FEATURE_MAP.get(feature), inventory, policy)
+    assert.equal(decision.status, 'unavailable', feature)
+    assert.equal(decision.reasonCode, 'native-sidebar-host-not-applicable', feature)
+    assert.equal(decision.userAction, undefined, feature)
+    assert.ok(decision.evidence.some(row => row.detail.includes('has no native desktop sidebar surface')), feature)
+  }
+})
+
+test('desktop hosts keep native sidebar protocol failures actionable', () => {
+  const bridgeOnly = {
+    dshDesktop: {
+      protocolVersion: 1,
+      browser: { acquire() {}, release() {}, onOpenRequested() {} },
+    },
+  }
+  const { inventory, policy } = fixture({ scope: bridgeOnly })
+  const decision = compileCompatibilityDecision(BROWSER_FEATURE_MAP.get('sidebar.nativeViews'), inventory, policy)
+  assert.equal(decision.status, 'unavailable')
+  assert.equal(decision.reasonCode, 'native-surface-unavailable')
+  assert.equal(decision.userAction, 'install-bridge')
 })
 
 test('third-party shell patch maintenance fails closed without host-specific adaptation', () => {

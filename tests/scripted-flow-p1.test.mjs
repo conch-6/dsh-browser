@@ -29,7 +29,7 @@ await click('Create account')
 print(await js('document.getElementById("error").textContent'))`))
   const firstFields = JSON.parse(result.output.trim().split('\n')[0])
   assert.deepEqual(firstFields.map(field => [field.target, field.readbackVerified]), [['Full name', true], ['Email', true], ['Phone number', true]])
-  assert.match(result.output.trim().split('\n')[1], /^Set via input \(outcome unverified\)\. Readback verified\./)
+  assert.match(result.output.trim().split('\n')[1], /^Input dispatched \(replace via input, outcome unverified\)\. Readback verified\./)
   assert.equal(site.state.forms.length, 0, 'client-side validation blocked the first submit')
   const done = ok(await run(`const termsFill = await fill([{ label: 'I accept the terms', kind: 'checkbox', value: 'true' }])
 print(JSON.stringify(termsFill.fields))
@@ -41,6 +41,35 @@ JSON.parse(await js('document.getElementById("echo").textContent'))`))
   assert.match(done.output, /Account created|alice@example\.test/)
   assert.deepEqual(site.state.forms, [{ full: 'Alice Zhang', email: 'alice@example.test', phone: '+86 10 5555', country: 'jp', region: 'Osaka',
     plan: 'pro', notes: 'line one\r\nline two', nick: 'ALLY', terms: 'yes' }])
+})
+
+test('folded input controls a select, checkbox, radio and clear in a real browser', { skip, timeout: 60000 }, async t => {
+  const site = await fixtureSite(t)
+  const { run } = await codeBrowser(t)
+  const result = ok(await run(`await goto_url(${JSON.stringify(site.url('/form'))})
+const input = tools.dsh_browser_input
+await input({ target: { by: 'css', value: '#full' }, value: 'Alice', mode: 'replace' })
+await input({ target: { by: 'css', value: '#full' }, value: ' Zhang', mode: 'append' })
+print('appended=' + await js('document.getElementById("full").value'))
+await input({ target: { by: 'css', value: '#full' }, mode: 'clear' })
+await input({ target: { by: 'css', value: '#country' }, value: 'jp', mode: 'replace' })
+await wait_for_element('#region:not([disabled]) option')
+await input({ target: { by: 'css', value: '#region' }, optionIndex: 1 })
+await js('region.add(new Option("Duplicate A", "same")); region.add(new Option("Duplicate B", "same"))')
+await input({ target: { by: 'css', value: '#region' }, optionIndex: 3 })
+await js('const rich=document.createElement("div"); rich.id="rich"; rich.contentEditable="true"; rich.innerHTML="<p><b>Hello</b></p>"; document.body.append(rich)')
+await input({ target: { by: 'css', value: '#rich' }, value: ' world', mode: 'append' })
+print('rich=' + await js('document.getElementById("rich").innerHTML'))
+await js('const multi=document.createElement("select"); multi.id="multi"; multi.multiple=true; multi.innerHTML="<option value=a selected>A</option><option value=b>B</option>"; document.body.append(multi)')
+await input({ target: { by: 'css', value: '#multi' }, optionValue: 'b' })
+await input({ target: { by: 'css', value: 'input[name=plan][value=free]' }, checked: false })
+await input({ target: { by: 'css', value: 'input[name=plan][value=pro]' }, value: true })
+await input({ target: { by: 'css', value: 'input[name=plan][value=pro]' }, mode: 'clear' })
+await input({ target: { by: 'css', value: 'input[name=terms]' }, checked: true })
+await js('JSON.stringify({ full: full.value, country: country.value, region: region.value, regionIndex: region.selectedIndex, free: signup.plan[0].checked, pro: signup.plan[1].checked, terms: signup.terms.checked, multi: [...multi.selectedOptions].map(o => o.value) })')`))
+  assert.match(result.output, /^appended=Alice Zhang$/m)
+  assert.match(result.output, /^rich=<p><b>Hello world<\/b><\/p>$/m)
+  assert.deepEqual(JSON.parse(result.output.trim().split('\n').at(-1)), { full: '', country: 'jp', region: 'same', regionIndex: 3, free: false, pro: false, terms: true, multi: ['b'] })
 })
 
 test('typing into a clicked input follows focus into an autocomplete overlay input', { skip, timeout: 60000 }, async t => {
@@ -57,11 +86,11 @@ print(await fill_input('#party-date', '2026-02-03'))
 print(await fill_input('#volume', '7'))`))
   assert.match(typed.output, /dateError=.*date value must use YYYY-MM-DD format/)
   assert.match(typed.output, /rangeError=.*outside min\/max 1\/10/)
-  assert.match(typed.output, /Set via input \(outcome unverified\)\. Readback verified\./)
+  assert.match(typed.output, /Input dispatched \(replace via input, outcome unverified\)\. Readback verified\./)
 
-  const suggestion = ok(await run(`await tools.dsh_browser_type({ target: { by: 'css', value: '#query' }, text: 'alp', selectSuggestion: 'Alpha result' })
+  const suggestion = ok(await run(`await tools.dsh_browser_input({ target: { by: 'css', value: '#query' }, value: 'alp', mode: 'insert', selectSuggestion: 'Alpha result' })
 print('chosen=' + await js('document.getElementById("suggestion-chosen").textContent'))
-try { await tools.dsh_browser_type({ target: { by: 'css', value: '#query' }, text: 'zzz', selectSuggestion: 'Missing result' }) } catch (error) { print('missing=' + error.message) }`))
+try { await tools.dsh_browser_input({ target: { by: 'css', value: '#query' }, value: 'zzz', mode: 'insert', selectSuggestion: 'Missing result' }) } catch (error) { print('missing=' + error.message) }`))
   assert.match(suggestion.output, /chosen=alpha/)
   assert.match(suggestion.output, /missing=.*suggestion_not_found: typed text was inserted/)
 })
@@ -70,7 +99,7 @@ test('editable wrappers retarget deterministically while decoys and sibling inpu
   const site = await fixtureSite(t)
   const { run } = await codeBrowser(t)
   const result = ok(await run(`await goto_url(${JSON.stringify(site.url('/overlay-type'))})
-await tools.dsh_browser_set_value({ target: { by: 'css', value: '#card-wrapper' }, value: '411111' })
+await tools.dsh_browser_input({ target: { by: 'css', value: '#card-wrapper' }, value: '411111', mode: 'replace' })
 print('wrapper=' + await js('document.getElementById("real-card").value'))
 try { await type('#decoy-wrapper', '123') } catch (error) { print('decoy=' + error.message) }
 try { await type('#multi-wrapper', '123') } catch (error) { print('multi=' + error.message) }
@@ -86,9 +115,9 @@ test('click and input failures expose actionability classes instead of silent mi
   const { run } = await codeBrowser(t)
   const result = ok(await run(`await goto_url(${JSON.stringify(site.url('/overlay-type'))})
 try { await tools.dsh_browser_click({ target: { by: 'css', value: '#covered-action' } }) } catch (error) { print('covered=' + error.message) }
-try { await tools.dsh_browser_type({ target: { by: 'css', value: '#readonly-note' }, text: 'x' }) } catch (error) { print('readonly=' + error.message) }
-try { await tools.dsh_browser_type({ target: { by: 'css', value: '#volume' }, text: '7' }) } catch (error) { print('range=' + error.message) }
-const filled = await tools.dsh_browser_fill({ fields: [{ selector: '#readonly-note', value: 'changed' }] })
+try { await tools.dsh_browser_input({ target: { by: 'css', value: '#readonly-note' }, value: 'x', mode: 'insert' }) } catch (error) { print('readonly=' + error.message) }
+try { await tools.dsh_browser_input({ target: { by: 'css', value: '#volume' }, value: '7', mode: 'insert' }) } catch (error) { print('range=' + error.message) }
+const filled = await tools.dsh_browser_input({ fields: [{ selector: '#readonly-note', value: 'changed' }] })
 print('fillReadonly=' + filled.fields[0].errorClass + ':' + filled.fields[0].error)`))
   assert.match(result.output, /covered=.*covered:/)
   assert.match(result.output, /readonly=.*not_editable: target is read-only/)
@@ -342,7 +371,11 @@ const snap = await tools.dsh_browser_snapshot({})
 JSON.stringify({ count: snap.elements.length, truncated: snap.truncated, first: snap.elements.slice(0, 3).map(el => el.label), last: snap.elements.at(-1)?.label, sibling: snap.elements.some(el => el.label === 'sibling shadow control') })`))
   assert.deepEqual(JSON.parse(result.output.trim().split('\n').at(-1)), {
     count: 60,
-    truncated: true,
+    // The cap no longer guesses truncation from `count === cap`: collection scans every
+    // candidate before filling the budget, so exactly-at-cap with nothing omitted is a
+    // complete read. (The sibling shadow control does not exist for the page at all —
+    // outer-host's shadow root has no slot, so its light-DOM children never render.)
+    truncated: false,
     first: ['top control', 'outer shadow control', 'frame 1'],
     last: 'frame 58',
     sibling: false,

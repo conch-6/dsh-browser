@@ -32,6 +32,9 @@ export const CONSUMER_PATHS = [
   'browser-extension/constants.mjs',
   'native-host/install.mjs',
   'desktop-bridge/install.mjs',
+  'desktop-bridge/webview-autofill.mjs',
+  'desktop-bridge/autofill-inpage-source.mjs',
+  'desktop-bridge/request-tauri-quit.ps1',
 ]
 
 /** Directories never copied into a staged package. */

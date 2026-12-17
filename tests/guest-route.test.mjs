@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { once } from 'node:events'
 import { promises as dns } from 'node:dns'
-import { handleGuest, guestPath, rewriteDocument, fetchGuestResource } from '../src/host/guest-route.ts'
+import { handleGuest, guestDocumentUrl, guestPath, rewriteDocument, fetchGuestResource } from '../src/host/guest-route.ts'
 import { GuestCookieJar } from '../src/host/guest-cookie-jar.ts'
 import { loadGuestCookies } from '../src/host/guest-cookie-store.ts'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -469,14 +469,14 @@ for (const failure of ['corrupt', 'invalid-entry', 'unreadable']) {
     cookieJar = loadGuestCookies(directory)
     const account = await call(guestPath('https://ordinary.example/account'))
     assert.equal(account.status, 200)
-    assert.equal(JSON.parse(account.body).headers.cookie, failure === 'invalid-entry' ? 'VALID=yes' : failure === 'unreadable' ? undefined : 'VISITED=root')
+    assert.equal(JSON.parse(account.body).headers.cookie, failure === 'invalid-entry' ? 'VALID=yes' : undefined)
     if (failure === 'unreadable') {
       rmSync(file, { recursive: true })
       const login = await call(guestPath('https://ordinary.example/persistent-login'), { method: 'POST' })
       assert.equal(login.status, 303)
     }
     const saved = JSON.parse(readFileSync(file, 'utf8'))
-    assert.equal(saved.cookies.length, failure === 'unreadable' ? 2 : 1, 'writes made while storage was unusable remain memory-only; only the new explicit login is persisted')
+    assert.equal(saved.cookies.length, failure === 'unreadable' ? 2 : failure === 'invalid-entry' ? 1 : 0, 'writes made while storage was unusable remain memory-only; only the new explicit login is persisted')
     if (failure === 'invalid-entry') assert.equal(saved.cookies[0].origin, 'https://ordinary.example')
     assert.equal(readFileSync(file, 'utf8').includes('SECRET'), false)
     cookieJar = loadGuestCookies(directory)
@@ -628,28 +628,26 @@ test('sub-requests use cors metadata, origin for POST, and never navigation-only
     assert.equal(headers['sec-fetch-site'], 'same-origin')
     assert.equal(headers['sec-fetch-mode'], 'cors')
     assert.equal(headers['sec-fetch-dest'], 'empty')
+    assert.equal(headers.referer, method === 'GET' ? 'https://ordinary.example/' : undefined)
     assert.equal(headers['sec-fetch-user'], undefined)
     assert.equal(headers['upgrade-insecure-requests'], undefined)
   }
 })
-
-test('GET and HEAD deep links warm the root once and reuse root cookies and referer', async () => {
+test('GET and HEAD deep links send one upstream request without a proactive warm-up', async () => {
   for (const [host, method] of [['warm-get.example', 'GET'], ['warm-head.example', 'HEAD']]) {
     const before = forwarded.length
     await call(guestPath('https://' + host + '/echo'), { method })
     const requests = forwarded.slice(before)
-    assert.deepEqual(requests.map(item => item.target), ['https://' + host + '/', 'https://' + host + '/echo'])
-    assert.equal(requests[0].options.method, 'GET')
-    assert.equal(requests[0].options.redirect, 'manual')
-    assert.equal(requests[1].options.method, method)
-    assert.equal(requests[1].options.headers.get('cookie'), 'VISITED=root')
-    assert.equal(requests[1].options.headers.get('referer'), 'https://' + host + '/')
+    assert.deepEqual(requests.map(item => item.target), ['https://' + host + '/echo'])
+    assert.equal(requests[0].options.method, method)
+    assert.equal(requests[0].options.headers.get('cookie'), null)
+    assert.equal(requests[0].options.headers.get('referer'), null)
   }
 })
 
-test('a cookie-less warm root does not add another upstream RTT to every nearby deep link', async () => {
+test('a cookie-less site does not add another upstream RTT to nearby deep links', async () => {
   const before = forwarded.length; await call(guestPath('https://empty.example/first')); await call(guestPath('https://empty.example/second'))
-  assert.deepEqual(forwarded.slice(before).map(item => item.target), ['https://empty.example/', 'https://empty.example/first', 'https://empty.example/second'])
+  assert.deepEqual(forwarded.slice(before).map(item => item.target), ['https://empty.example/first', 'https://empty.example/second'])
 })
 
 test('GET challenge warms once and retries once, merging challenge, root and inbound cookies', async () => {
@@ -687,9 +685,10 @@ test('POST and sub-request challenges are never warmed or retried', async () => 
   }
 })
 
-test('large HTML responses bypass rewriting and challenge probing', async () => {
+test('large HTML responses stream through rewriting without challenge probing', async () => {
   const result = await call(guestPath('https://ordinary.example/large'))
-  assert.equal(result.body, '<a href="/raw">' + 'x'.repeat(4 * 1024 * 1024) + '</a>')
+  assert.match(result.body, new RegExp(`^<script data-dsh-guest-runtime="1">`))
+  assert.ok(result.body.includes(`<a href="${guestPath('https://ordinary.example/raw')}`) && result.body.includes('x'.repeat(4 * 1024 * 1024) + '</a>'))
 })
 
 test('HTML sub-requests stay raw by explicit marker or fetch destination; framing headers are stripped', async () => {
@@ -847,7 +846,7 @@ test('HTML rewriting does not reinterpret raw text, comments or attribute values
     const text = 'href = $(this).children("a").attr("href"); <img src="/literal.png">'
     const html = `<${kind} src="/actual.js">${text}</${kind}><img src="/actual.png">`
     assert.equal(rewriteDocument(html, base),
-      `<${kind} src="${guestPath('https://ordinary.example/actual.js')}">${text}</${kind}><img src="${guestPath('https://ordinary.example/actual.png')}">`)
+      `<${kind} src="${guestPath('https://ordinary.example/actual.js')}">${text}</${kind}><img src="${guestPath('https://ordinary.example/actual.png')}" crossorigin="anonymous">`)
   }
   for (const html of ['', '<!-- <img src="/literal.png"> -->', '<button onclick="href = \'/literal\'">', '<script>href = "/literal";']) {
     assert.equal(rewriteDocument(html, base), html)
@@ -898,9 +897,9 @@ test('srcset candidates decode entities before resolving and safely retain liter
   for (const quote of ['"', "'"]) {
     const html = `<img srcset=${quote}/image?a=1&amp;b=2 1x, /&#x69;mage?size=2&#38;v=3 2x${quote}>`
     const expected = `${guestPath('https://ordinary.example/image?a=1&b=2')} 1x, ${guestPath('https://ordinary.example/image?size=2&v=3')} 2x`
-    assert.equal(rewriteDocument(html, base), `<img srcset=${quote}${expected}${quote}>`)
+    assert.equal(rewriteDocument(html, base), `<img srcset=${quote}${expected}${quote} crossorigin="anonymous">`)
   }
-  assert.equal(rewriteDocument('<img srcset=/image?a=1&amp;b=2>', base), `<img srcset="${guestPath('https://ordinary.example/image?a=1&b=2')}">`)
+  assert.equal(rewriteDocument('<img srcset=/image?a=1&amp;b=2>', base), `<img srcset="${guestPath('https://ordinary.example/image?a=1&b=2')}" crossorigin="anonymous">`)
   assert.equal(rewriteDocument('<img srcset="about:&quot;blank&quot;">', base), '<img srcset="about:&#34;blank&#34;">')
 })
 
@@ -978,7 +977,7 @@ test('statically rewritten download anchors carry the attachment marker', () => 
   }
 })
 
-test('rewritten HTML, CSS, redirects and the runtime propagate the opaque-guest capability', async () => {
+test('rewritten HTML, CSS, redirects and the runtime propagate mobile layout and the opaque-guest capability', async () => {
   const token = 'capability-token_123'
   const base = new URL('https://ordinary.example/dir/page')
   const html = rewriteDocument('<a href="/next">next</a><img src="/pic.png"><form action="/search"></form>', base, token)
@@ -987,14 +986,15 @@ test('rewritten HTML, CSS, redirects and the runtime propagate the opaque-guest 
   }
   const navigation = { headers: { accept: 'text/html', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe' } }
   const access = '&access-token=' + encodeURIComponent(token)
-  const document = await call(guestPath('https://ordinary.example/doc') + access, navigation)
-  assert.equal(document.status, 200)
+  const document = await call(guestPath('https://ordinary.example/doc') + access + '&mobile=1', navigation)
+  assert.equal(document.status, 200); assert.ok(document.body.includes('data-dsh-narrow-overflow-guard="1"')); assert.ok(document.body.includes('mobile=1')); assert.match(document.body, /storage-context=[\w:-]{16,128}/u)
   assert.ok(document.body.includes(guestPath('https://ordinary.example/pic.png', token).replaceAll('&', '&amp;')))
-  assert.ok(document.body.includes(JSON.stringify(token)))
-  const sheet = await call(guestPath('https://ordinary.example/styles/site.css') + access, { headers: { 'x-dsh-guest-sub': '1' } })
+  assert.ok(document.body.includes(JSON.stringify(token))); const upstreamDocumentRequest = forwarded.filter(row => new URL(row.target).pathname === '/doc').at(-1)
+  assert.match(upstreamDocumentRequest.options.headers.get('user-agent'), /Android 14; Pixel 8.*Mobile Safari/); const sheet = await call(guestPath('https://ordinary.example/styles/site.css') + access, { headers: { 'x-dsh-guest-sub': '1' } })
   assert.equal(sheet.status, 200)
   assert.ok(sheet.body.includes(guestPath('https://ordinary.example/assets/img/logo.png', token)))
   const redirect = await call(guestPath('https://ordinary.example/login') + access, { method: 'POST', body: 'login=1' })
   assert.equal(redirect.status, 303)
   assert.ok(String(redirect.headers.location).includes('access-token=' + encodeURIComponent(token)))
 })
+

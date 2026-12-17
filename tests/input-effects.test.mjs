@@ -55,10 +55,9 @@ async function mount(samples, operationError) {
 
 const inputs = [
   ['click', { target: { value: '#button' } }, 'clicked', true, 'click'],
-  ['type', { text: 'hello' }, 'typed', true, 'type'],
+  ['input', { value: 'hello' }, 'ok', true, 'type'],
   ['key', { key: 'Enter' }, 'pressed', true, 'key'],
   ['scroll', { deltaY: 100 }, 'scrolled', true, 'scroll'],
-  ['click_sequence', { points: [{ x: 1, y: 2 }, { x: 3, y: 4 }] }, 'clicked', 2, 'clickSequence'],
 ]
 const ok = value => ({ ok: true, value })
 
@@ -77,7 +76,9 @@ for (const [name, args, flag, success, operation] of inputs) {
       const value = await tool.execute(args, {})
       assert.equal(value[flag], success)
       assert.equal(value.verified, verified)
-      assert.deepEqual(h.calls, ['fingerprint', operation, 'fingerprint'])
+      // A changed page triggers the post-action snapshot and the portal-overlay probe, which
+      // is one more in-page evaluation after the fingerprint pair.
+      assert.deepEqual(h.calls, verified === true ? ['fingerprint', operation, 'fingerprint', 'fingerprint'] : ['fingerprint', operation, 'fingerprint'])
       assert.ok(tool.output.schema.properties.verified)
       const text = tool.output.render(args, value)[0].text
       assert.doesNotMatch(text, /failed/i)
@@ -96,7 +97,7 @@ for (const [name, args, flag, success, operation] of inputs) {
 
 test('fingerprints notice ordinary input, focus and scroll changes without returning field contents', async () => {
   const h = await mount([ok('same'), ok('same')])
-  await h.tools.get('dsh_browser_type').execute({ text: 'hello' }, {})
+  await h.tools.get('dsh_browser_input').execute({ value: 'hello' }, {})
   const active = { tagName: 'INPUT', id: 'field', value: '', selectionStart: 0, selectionEnd: 0 }
   const context = { location: { href: 'https://example.test/' }, document: {
     title: 'Example', activeElement: active, body: { childElementCount: 1, innerHTML: '<input>' },

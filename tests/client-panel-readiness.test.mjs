@@ -455,6 +455,145 @@ test('bridge management requires a detected desktop installation', async () => {
   }
 })
 
+test('compatibility health ignores unknown capabilities and deliberate password-fill policy gates while keeping their rows', async () => {
+  const report = {
+    decisions: [
+      { feature: 'browser.passwordFill', status: 'unavailable', reasonCode: 'policy-gate-off', messageKey: 'compat.error.policyGate', evidence: [] },
+      { feature: 'browser.execute', status: 'unavailable', reasonCode: 'execute-gate-off', messageKey: 'compat.error.executeDisabled', evidence: [] },
+      { feature: 'panel.open', status: 'unknown', reasonCode: 'carrier-capability-unknown', messageKey: 'compat.status.unknown', evidence: [] },
+      { feature: 'sidebar.nativeViews', status: 'unknown', reasonCode: 'native-child-unavailable', messageKey: 'compat.error.nativeChildUnavailable', evidence: [] },
+    ],
+  }
+  const fetchMock = async url => {
+    if (String(url).endsWith('/compat-report')) return { ok: true, status: 200, json: async () => ({ ok: true, report }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true, settings: DEFAULT_SETTINGS, path: '/tmp/settings.json' }) }
+  }
+  const mounted = await mount({ fetch: fetchMock, render: false })
+  const summaries = []
+  const tree = await renderPanel(() => mounted.exports.__compatibilityReport({ onSummary: summary => summaries.push(summary) }), mounted.host, fetchMock)
+  assert.equal(summaries.at(-1)?.issues, 0, 'unknown and policy-gated rows do not count as health issues')
+  const text = textOf(tree).join(' | ')
+  for (const feature of ['browser.passwordFill', 'browser.execute', 'panel.open', 'sidebar.nativeViews']) {
+    assert.match(text, new RegExp(feature.replaceAll('.', '\\.')), `${feature} remains visible in the detailed report`)
+  }
+})
+
+test('compatibility health ignores structurally inapplicable native sidebar rows on web while keeping them visible', async () => {
+  const report = {
+    host: { kind: 'web' },
+    decisions: ['sidebar.acquire', 'sidebar.nativeViews', 'sidebar.childTabs'].map(feature => ({
+      feature,
+      status: 'unavailable',
+      reasonCode: 'native-sidebar-host-not-applicable',
+      messageKey: 'compat.status.unavailable',
+      evidence: [],
+    })),
+  }
+  const fetchMock = async url => {
+    if (String(url).endsWith('/compat-report')) return { ok: true, status: 200, json: async () => ({ ok: true, report }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true, settings: DEFAULT_SETTINGS, path: '/tmp/settings.json' }) }
+  }
+  const mounted = await mount({ fetch: fetchMock, render: false })
+  const summaries = []
+  const tree = await renderPanel(() => mounted.exports.__compatibilityReport({ onSummary: summary => summaries.push(summary) }), mounted.host, fetchMock)
+  assert.equal(summaries.at(-1)?.issues, 0, 'inapplicable native sidebar rows do not count as web health issues')
+  const text = textOf(tree).join(' | ')
+  for (const feature of ['sidebar.acquire', 'sidebar.nativeViews', 'sidebar.childTabs']) {
+    assert.match(text, new RegExp(feature.replaceAll('.', '\\.')), `${feature} remains visible in the detailed report`)
+  }
+})
+
+test('compatibility health counts native sidebar failures on desktop hosts', async () => {
+  const report = {
+    host: { kind: 'official-supported' },
+    decisions: [
+      { feature: 'sidebar.acquire', status: 'unavailable', reasonCode: 'carrier-capability-unavailable', messageKey: 'compat.error.carrierCapability', evidence: [] },
+      { feature: 'sidebar.nativeViews', status: 'unavailable', reasonCode: 'native-surface-unavailable', messageKey: 'compat.error.nativeSurfaceUnavailable', evidence: [] },
+      { feature: 'sidebar.childTabs', status: 'unavailable', reasonCode: 'native-child-unavailable', messageKey: 'compat.error.nativeChildUnavailable', evidence: [] },
+    ],
+  }
+  const fetchMock = async url => {
+    if (String(url).endsWith('/compat-report')) return { ok: true, status: 200, json: async () => ({ ok: true, report }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true, settings: DEFAULT_SETTINGS, path: '/tmp/settings.json' }) }
+  }
+  const mounted = await mount({ fetch: fetchMock, render: false })
+  const summaries = []
+  await renderPanel(() => mounted.exports.__compatibilityReport({ onSummary: summary => summaries.push(summary) }), mounted.host, fetchMock)
+  assert.equal(summaries.at(-1)?.issues, 3)
+})
+
+test('compatibility health still counts proven non-policy degradation and unavailability', async () => {
+  const report = {
+    decisions: [
+      { feature: 'browser.download', status: 'degraded', reasonCode: 'carrier-capability-degraded', messageKey: 'compat.status.degraded', evidence: [] },
+      { feature: 'panel.sidebar', status: 'unavailable', reasonCode: 'carrier-capability-unavailable', messageKey: 'compat.error.carrierCapability', evidence: [] },
+    ],
+  }
+  const fetchMock = async url => {
+    if (String(url).endsWith('/compat-report')) return { ok: true, status: 200, json: async () => ({ ok: true, report }) }
+    return { ok: true, status: 200, json: async () => ({ ok: true, settings: DEFAULT_SETTINGS, path: '/tmp/settings.json' }) }
+  }
+  const mounted = await mount({ fetch: fetchMock, render: false })
+  const summaries = []
+  await renderPanel(() => mounted.exports.__compatibilityReport({ onSummary: summary => summaries.push(summary) }), mounted.host, fetchMock)
+  assert.equal(summaries.at(-1)?.issues, 2)
+})
+
+test('the health extension installer requires a personal Chrome or Edge profile', async () => {
+  for (const [name, runtimeChannel, systemProfile, expected] of [
+    ['personal Chrome profile', 'chrome', 'user', true],
+    ['plugin-owned Chrome profile', 'chrome', 'plugin', false],
+    ['DSH sidebar', 'sidebar', 'plugin', false],
+  ]) {
+    const runtime = {
+      ...failedRuntime,
+      channel: runtimeChannel,
+      carrier: runtimeChannel,
+      resolvedCarrier: runtimeChannel,
+      readiness: 'ready',
+      electron: { state: 'ready' },
+      bridge: { present: true, state: 'installed', running: true },
+      canProvision: false,
+      extension: { browser: runtimeChannel, profile: systemProfile, connectionId: 'c1', state: 'connected' },
+    }
+    const fetchMock = readinessFetch({ runtime })
+    const mounted = await mount({ fetch: fetchMock, render: false })
+    const Readiness = readinessComponent(mounted.exports)
+    const tree = await renderPanel(() => Readiness({ channel: runtimeChannel, systemProfile, experimental: true }), mounted.host, fetchMock)
+    assert.equal(elements(tree).some(node => node.type === 'button' && node.props.key === 'install-extension'), expected, name)
+  }
+})
+
+test('clean-install compatibility maintenance opens the official menu after acknowledgement', async () => {
+  const clicks = []
+  const calls = []
+  const report = {
+    decisions: [{ feature: 'sidebar.nativeViews', status: 'unavailable', reasonCode: 'desktop-bridge-missing', userAction: 'install-bridge' }],
+  }
+  const fetchMock = async (url, init = {}) => {
+    const path = String(url)
+    calls.push({ path, init })
+    if (path.endsWith('/compat-report')) return { ok: true, status: 200, json: async () => ({ ok: true, report }) }
+    if (path.endsWith('/bridge-maintenance')) {
+      assert.deepEqual(clicks, [], 'the menu opens only after maintenance accepts the job')
+      return { ok: true, status: 202, json: async () => ({ ok: true, accepted: true, protocol: 1, quit: 'menu',
+        job: { id: 'reinstall-clean', phase: 'armed', action: 'reinstall' } }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, settings: DEFAULT_SETTINGS, path: '/tmp/settings.json' }) }
+  }
+  const mounted = await mount({ fetch: fetchMock, render: false, document: maintenanceDocument(clicks), timers: maintenanceTimers() })
+  activeSandbox.window.confirm = () => true
+  const tree = await renderPanel(mounted.exports.__compatibilityReport, mounted.host, fetchMock)
+  const install = elements(tree).find(node => node.type === 'button' && textOf(node).join('') === 'install-bridge')
+  assert.ok(install, 'the compatibility action is visible')
+  install.props.onClick()
+  await tick()
+  const post = calls.find(call => call.init.method === 'POST')
+  assert.equal(post?.path, '/dsh-builtin-browser/bridge-maintenance')
+  assert.deepEqual(JSON.parse(post.init.body), { action: 'reinstall' })
+  assert.deepEqual(clicks, ['official-menu'], 'the clean-install path completes the same menu handoff as readiness maintenance')
+})
+
 test('production settings reads host status even when the bridge endpoint is missing', async () => {
   for (const state of ['loaded', 'failed', 'pending-restart', 'not-installed']) {
     const fixture = maintenanceFixture({ state: 'missing' })
@@ -540,6 +679,23 @@ test('production settings exposes exactly one fixed reinstall control in every b
     const post = fixture.calls.find(call => call.init.method === 'POST')
     assert.deepEqual(JSON.parse(post.init.body), { action: 'reinstall', locale: 'zh' })
   }
+})
+
+test('a running DSH Tauri exposes automatic maintenance even when no Desktop bridge exists', async () => {
+  const fixture = maintenanceFixture({ state: 'absent' })
+  fixture.setRuntime({
+    ...bridgeRuntime('absent', false),
+    shell: { kind: 'tauri', patchable: true, reason: 'DSH Tauri', recommendedCarrier: 'sidebar', running: true, hostPatch: { status: 'applied' } },
+  })
+  const mounted = await mount({ fetch: fixture.fetchMock, render: false, document: maintenanceDocument(), timers: maintenanceTimers() })
+  const tree = await renderPanel(readinessComponent(mounted.exports), mounted.host, fixture.fetchMock)
+  const button = elements(tree).find(node => node.props.key === 'reinstall')
+  assert.ok(button, 'the running host keeps its maintenance control without requiring a Desktop install')
+  assert.equal(elements(tree).find(node => node.props.key === 'uninstall'), undefined, 'Tauri does not expose the unsupported uninstall-only action')
+  await button.props.onClick()
+  const post = fixture.calls.find(call => call.init.method === 'POST')
+  assert.equal(post.path, '/dsh-builtin-browser/bridge-maintenance')
+  assert.deepEqual(JSON.parse(post.init.body), { action: 'reinstall', locale: 'zh' })
 })
 
 for (const [action, state, label, success] of [

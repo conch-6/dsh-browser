@@ -64,7 +64,7 @@ src = src.replace(/^main\(\)$/m, '')
 // The signature must match the source EXACTLY, or the patch silently does nothing and every
 // scenario reads as "the code was correct". The previous harness lost the id here too; this one
 // keeps it, because the panel path is judged by WHICH webContents it evaluates in.
-const SIGNATURE = 'async function sendCdp(id, method, params, checkCurrent, deadline) {'
+const SIGNATURE = 'async function sendCdp(id, method, params, checkCurrent, deadline, sessionId) {'
 assert.ok(src.includes(SIGNATURE), 'sendCdp signature changed; this harness would silently no-op')
 src = src.replace(
   SIGNATURE,
@@ -149,6 +149,8 @@ writeFileSync(join(folder, 'guest-proxy.mjs'), readFileSync(new URL('../desktop-
 writeFileSync(join(folder, 'native-guests.mjs'), readFileSync(new URL('../desktop-bridge/native-guests.mjs', import.meta.url)))
 writeFileSync(join(folder, 'download-commit.mjs'), readFileSync(new URL('../desktop-bridge/download-commit.mjs', import.meta.url)))
 writeFileSync(join(folder, 'download-electron-network.mjs'), readFileSync(new URL('../desktop-bridge/download-electron-network.mjs', import.meta.url)))
+writeFileSync(join(folder, 'webview-autofill.mjs'), readFileSync(new URL('../desktop-bridge/webview-autofill.mjs', import.meta.url)))
+writeFileSync(join(folder, 'autofill-inpage-source.mjs'), readFileSync(new URL('../desktop-bridge/autofill-inpage-source.mjs', import.meta.url)))
 await import('file:///' + file.replace(/\\/g, '/'))
 
 const handle = globalThis.__bridge_handle__

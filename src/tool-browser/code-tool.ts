@@ -58,7 +58,7 @@ interface ImageAttachment { attachmentId: string; mediaType: string; bytes: numb
 const TABS = '__tabs'
 const WRITE_ARTIFACT = '__write_artifact'
 const MAX_ARTIFACT_CHARS = 2_000_000
-const LIST_TABS = 'dsh_browser_list_tabs'
+const LIST_TABS = 'dsh_browser_tabs'
 
 function artifactText(value: unknown): string {
   if (typeof value === 'string') return value
@@ -109,12 +109,12 @@ async function writeArtifact(toolArgs: Record<string, unknown>, exec: ToolRunCon
   return { path: target, relativePath, bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex'), appended }
 }
 
-/** One tab as dsh_browser_list_tabs reports it. */
+/** One tab as dsh_browser_tabs action=list reports it. */
 export interface TabRow { readonly id: string; readonly url: string; readonly active: boolean }
 
 async function tabsOf(tool: CatalogTool, exec: never): Promise<readonly TabRow[] | undefined> {
   try {
-    const value = await tool.execute({} as never, exec) as { tabs?: readonly TabRow[] }
+    const value = await tool.execute({ action: 'list' } as never, exec) as { tabs?: readonly TabRow[] }
     return Array.isArray(value?.tabs) ? value.tabs : undefined
   } catch {
     return undefined
@@ -193,7 +193,7 @@ Helper contract (use these exact names):
 - upload_file(selector, path), screenshot(opts), write_artifact(relativePath, contents, {append?}), refs.capture/list/reveal, call(name,args), help(name?), print/log.
 - Object.keys(tools) lists callable dsh_browser_* bindings. Do not infer capabilities from undefined globals.
 
-Use deterministic tools first: open/a11y/snapshot/click/type/fill/do/scrape/web_fetch. Use this scripted flow for loops, branching, parallel read-only evidence gathering, or repeated extraction that those tools cannot express. Keep cells bounded and finish mutations inside the cell. After a mutating action, a detected challenge hard-stops browser automation in that cell; re-observe state instead of assuming success. A failed call may have partially executed: inspect before retrying. A cell that reaches timeoutMs returns partial output and continues briefly; collect it with an empty code string.
+Use deterministic tools first: open/a11y/snapshot/click/input/do/scrape/web_fetch. Use this scripted flow for loops, branching, parallel read-only evidence gathering, or repeated extraction that those tools cannot express. Keep cells bounded and finish mutations inside the cell. After a mutating action, a detected challenge hard-stops browser automation in that cell; re-observe state instead of assuming success. A failed call may have partially executed: inspect before retrying. A cell that reaches timeoutMs returns partial output and continues briefly; collect it with an empty code string.
 
 For research or scraping tasks, call write_artifact(path, contents) early and update partial structured artifacts as evidence arrives. Before finishing, reconcile counts against source totals, surface the artifact paths, and state unresolved gaps. Never emit a serialized tool call as the final answer.
 
@@ -644,7 +644,7 @@ export function createCodeTool(catalog: ReadonlyMap<string, CatalogTool>, pulse?
                 controller.signal.throwIfAborted()
                 const runContext = { ...exec, signal: controller.signal } as never
                 if (name === TABS) {
-                  worker.send({ type: 'reply', id, value: structuredClone(await resolve(LIST_TABS).execute({} as never, runContext)) })
+                  worker.send({ type: 'reply', id, value: structuredClone(await resolve(LIST_TABS).execute({ action: 'list' } as never, runContext)) })
                   return
                 }
                 if (name === WRITE_ARTIFACT) {
@@ -664,7 +664,7 @@ export function createCodeTool(catalog: ReadonlyMap<string, CatalogTool>, pulse?
                 entry = { tool: target.name, status: 'interrupted' }
                 trace.push(entry)
                 emitProgress({ type: 'call', tool: target.name, status: 'started' })
-                // list_tabs never starts a browser, so reading it around an action has no side effects.
+                // Listing tabs never starts a browser, so reading them around an action has no side effects.
                 const summarized = !concurrencySafe(name, toolArgs) && !WATCHERS.has(target.name) && catalog.has(LIST_TABS)
                 const [before, pageBefore] = summarized
                   ? await Promise.all([tabsOf(resolve(LIST_TABS), runContext), pulse?.(runContext)])

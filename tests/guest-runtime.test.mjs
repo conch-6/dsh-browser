@@ -5,8 +5,8 @@ import { guestRuntimeScript } from '../src/host/guest-runtime.ts'
 import { GUEST_ROUTE, guestPath, relayTag } from '../src/host/guest-route.ts'
 import { GUEST_ACCESS_PARAM, GUEST_DOWNLOAD_PARAM } from '../assets/browser-policy.mjs'
 
-function page(storage, storageAvailable = true, referrerPolicy, accessToken = '') {
-  const requests = [], navigations = [], listeners = new Map(), observers = []
+function page(storage, storageAvailable = true, referrerPolicy, accessToken = '', mobile = false) {
+  const requests = [], navigations = [], replacements = [], listeners = new Map(), observers = []
   class Element {
     nodeType = 1
     attributes = new Map()
@@ -25,21 +25,33 @@ function page(storage, storageAvailable = true, referrerPolicy, accessToken = ''
     setRequestHeader(name, value) { this.headers.set(name, value) }
     send(body) { this.body = body }
   }
-  const location = { origin: 'https://dsh.example', href: 'https://dsh.example' + guestPath('https://ordinary.example/dir/page'),
-    assign(url) { navigations.push(url) } }
+  const location = { origin: 'https://dsh.example', href: 'https://dsh.example' + guestPath('https://ordinary.example/dir/page') + (mobile ? '&mobile=1' : ''),
+    assign(url) { navigations.push(url) }, replace(url) { replacements.push(url) } }
   const history = { pushState(state, title, url) { location.href = new URL(url, location.href).href },
     replaceState(state, title, url) { location.href = new URL(url, location.href).href } }
   const context = {
     URL, URLSearchParams, Headers, Request, Element, HTMLFormElement: Form, XMLHttpRequest: XHR, location, history, Storage: class {},
     FormData: class { constructor(form, submitter) { this.values = [...form.fields]; if (submitter) this.values.push(['button', 'search']) }
       [Symbol.iterator]() { return this.values[Symbol.iterator]() } },
-    document: { addEventListener(name, listener) { listeners.set(name, listener) } }, navigator: {},
+    document: { addEventListener(name, listener) { addListener('document:' + name, listener) } }, navigator: {},
+    indexedDB: { open() { throw new DOMException('denied', 'SecurityError') } }, webkitIndexedDB: { open() {} }, mozIndexedDB: undefined, msIndexedDB: undefined,
     MutationObserver: class {
       constructor(callback) { this.callback = callback; observers.push(this) }
       observe(target, options) { this.target = target; this.options = options }
     },
     fetch: async (input, init) => { requests.push({ input, init }); return new Response('ok') },
-    addEventListener(name, listener) { listeners.set(name, listener) },
+    addEventListener(name, listener) { addListener(name, listener) },
+  }
+  // A browser dispatches one event to every registered listener; model that by
+  // fanning out instead of letting a later registration shadow an earlier one.
+  const registry = new Map()
+  function addListener(name, listener) {
+    if (!registry.has(name)) {
+      const registered = []
+      registry.set(name, registered)
+      listeners.set(name, event => { for (const fn of registered) fn(event) })
+    }
+    registry.get(name).push(listener)
   }
   for (const [name, prop] of [['HTMLImageElement', 'src'], ['HTMLScriptElement', 'src'], ['HTMLIFrameElement', 'src'],
     ['HTMLLinkElement', 'href'], ['HTMLSourceElement', 'src']]) {
@@ -58,7 +70,7 @@ function page(storage, storageAvailable = true, referrerPolicy, accessToken = ''
   if (!storageAvailable) delete context.Storage
   vm.createContext(context)
   vm.runInContext(guestRuntimeScript('https://ordinary.example/dir/page', storage, referrerPolicy, accessToken), context)
-  return { context, requests, navigations, listeners, Element, Form, XHR, observers }
+  return { context, requests, navigations, replacements, listeners, Element, Form, XHR, observers }
 }
 
 test('guest navigation carries the tab storage context without changing the upstream identity', () => {
@@ -69,6 +81,68 @@ test('guest navigation carries the tab storage context without changing the upst
     assert.equal(new URL(proxied.searchParams.get('u')).origin,
       value === '/next' ? 'https://ordinary.example' : 'https://other.example')
   }
+})
+
+
+test('the rewritten location facade navigates back through the proxy', () => {
+  const { context, navigations, replacements } = page()
+  const facade = context.__dshGuestLocation
+  assert.equal(facade.href, 'https://ordinary.example/dir/page')
+  facade.replace('https://weibo.com/')
+  facade.assign('/next')
+  facade.href = 'https://sudokukingdom.example/zh/'
+  assert.equal(replacements[0], guestPath('https://weibo.com/'))
+  assert.equal(navigations[0], guestPath('https://ordinary.example/next'))
+  assert.equal(navigations[1], guestPath('https://sudokukingdom.example/zh/'))
+  assert.equal(facade.protocol, 'https:')
+  assert.equal(facade.host, 'ordinary.example')
+  assert.equal(facade.hostname, 'ordinary.example')
+  assert.equal(facade.pathname, '/dir/page')
+  assert.equal(facade.origin, 'https://ordinary.example')
+  assert.equal(String(facade), 'https://ordinary.example/dir/page')
+  facade.search = '?a=1'
+  facade.hash = '#next'
+  assert.equal(navigations[2], guestPath('https://ordinary.example/dir/page?a=1'))
+  assert.equal(navigations[3], guestPath('https://ordinary.example/dir/page#next'))
+})
+
+test('the facade window supplies logical location to destructuring while forwarding ordinary globals', () => {
+  const { context } = page()
+  const destructured = vm.runInContext('(() => { const { location: aliased } = __dshGuestWindow; return aliased })()', context)
+  assert.equal(destructured, context.__dshGuestLocation)
+  assert.equal(vm.runInContext('__dshGuestWindow.history === history', context), true)
+  assert.equal(vm.runInContext('"location" in __dshGuestWindow', context), true)
+})
+
+test('a guaranteed-denied opaque-origin IndexedDB API is hidden so sites can use their fallbacks', () => {
+  const { context } = page()
+  for (const name of ['indexedDB', 'webkitIndexedDB', 'mozIndexedDB', 'msIndexedDB']) assert.equal(context[name], undefined)
+})
+
+test('mobile layout mode propagates through runtime proxy URLs', () => {
+  const { context } = page(undefined, true, undefined, '', true)
+  const proxied = new URL(context.__dshGuestToProxy('/next'), context.location.href)
+  assert.equal(proxied.searchParams.get('mobile'), '1')
+  assert.equal(new URL(proxied.searchParams.get('u')).href, 'https://ordinary.example/next')
+  assert.match(context.navigator.userAgent, /Android 14; Pixel 8.*Mobile Safari/)
+})
+
+test('guest Ctrl/Cmd find and zoom shortcuts are forwarded to the browser chrome', () => {
+  const { context, listeners } = page()
+  const sent = []
+  context.parent.postMessage = data => sent.push(data)
+  for (const [key, shortcut] of [['f', 'find'], ['=', 'zoom-in'], ['-', 'zoom-out'], ['0', 'zoom-reset']]) {
+    const event = { key, ctrlKey: true, altKey: false, isTrusted: true, prevented: false, stopped: false,
+      preventDefault() { this.prevented = true }, stopPropagation() { this.stopped = true } }
+    listeners.get('keydown')?.(event)
+    assert.equal(event.prevented, true)
+    assert.equal(event.stopped, true)
+  }
+  assert.deepEqual(sent.filter(data => data.type === 'dsh.browser.guest.chrome.shortcut').map(data => data.shortcut),
+    ['find', 'zoom-in', 'zoom-out', 'zoom-reset'])
+  sent.length = 0
+  listeners.get('keydown')?.({ key: 'f', ctrlKey: true, altKey: false, isTrusted: false, preventDefault() {}, stopPropagation() {} })
+  assert.deepEqual(sent, [])
 })
 
 test('the owning parent can rotate the embedded guest capability', () => {
@@ -141,6 +215,48 @@ test('navigation metadata echoes the parent load identity without inventing comp
   assert.equal(sent.at(-1).url, 'https://ordinary.example/next')
   receive(2)
   assert.equal(sent.at(-1).loadId, 2)
+})
+
+test('pushState cannot move the document onto another origin, even through a crafted proxy URL', () => {
+  const { context, listeners } = page()
+  const sent = []
+  context.parent.postMessage = data => sent.push(data)
+  listeners.get('message')({ source: context.parent, data: { type: 'dsh.browser.guest.navigation.request', loadId: 1 } })
+  assert.equal(sent.at(-1).url, 'https://ordinary.example/dir/page')
+  // The impersonation primitive: a proxy-route URL whose inner target is another site.
+  const crafted = GUEST_ROUTE + '?u=' + encodeURIComponent('https://victim.example/login')
+  assert.throws(() => context.history.pushState({}, '', crafted), /different origin/u)
+  assert.throws(() => context.history.replaceState({}, '', crafted), /different origin/u)
+  assert.throws(() => context.history.pushState({}, '', 'https://victim.example/login'), /different origin/u)
+  // Nothing moved: the next report still names the document the proxy actually served.
+  context.history.pushState({}, '', '/still-here')
+  assert.equal(sent.at(-1).url, 'https://ordinary.example/still-here')
+  // Same-origin history navigation keeps working, as a real browser allows.
+  context.history.pushState({}, '', 'https://ordinary.example/other?q=1')
+  assert.equal(sent.at(-1).url, 'https://ordinary.example/other?q=1')
+})
+
+test('a nested guest never reports its document identity to the embedder', () => {
+  const { context, listeners } = page()
+  // The nested frame's parent is the embedding page, not the chrome: emulate that split.
+  context.top = { own: 'top' }
+  const sent = []
+  context.parent.postMessage = data => sent.push(data)
+  listeners.get('message')({ source: context.parent, data: { type: 'dsh.browser.guest.navigation.request', loadId: 1 } })
+  context.history.pushState({}, '', '/next')
+  listeners.get('popstate')?.()
+  assert.deepEqual(sent, [], 'no navigation report reaches the embedder, so its minted identity never leaks')
+})
+
+test('popstate never adopts a cross-origin reading of the location', () => {
+  const { context, listeners } = page()
+  const sent = []
+  context.parent.postMessage = data => sent.push(data)
+  listeners.get('message')({ source: context.parent, data: { type: 'dsh.browser.guest.navigation.request', loadId: 1 } })
+  const before = sent.at(-1).url
+  context.location.href = 'https://dsh.example' + GUEST_ROUTE + '?u=' + encodeURIComponent('https://victim.example/')
+  listeners.get('popstate')?.()
+  assert.equal(sent.at(-1).url, before)
 })
 
 test('a page that derives its own URL from location.pathname addresses the real document, not the proxy route', () => {
@@ -261,15 +377,15 @@ test('anchor clicks and GET forms navigate self; POST forms retain native body e
   anchor.setAttribute('href', '../next')
   anchor.setAttribute('target', '_self')
   let prevented = false
-  listeners.get('click')({ target: anchor, preventDefault() { prevented = true } })
+  listeners.get('document:click')({ target: anchor, preventDefault() { prevented = true } })
   assert.equal(prevented, true)
   assert.equal(navigations.pop(), guestPath('https://ordinary.example/next'))
   const form = new Form()
   form.setAttribute('action', 'search?old=1')
-  listeners.get('submit')({ target: form, preventDefault() {} })
+  listeners.get('document:submit')({ target: form, preventDefault() {} })
   assert.equal(navigations.pop(), guestPath('https://ordinary.example/dir/search?q=hello+world&page=2'))
   form.setAttribute('method', 'POST')
-  listeners.get('submit')({ target: form, preventDefault() { assert.fail('POST should submit natively') } })
+  listeners.get('document:submit')({ target: form, preventDefault() { assert.fail('POST should submit natively') } })
   assert.equal(form.getAttribute('action'), guestPath('https://ordinary.example/dir/search?old=1'))
   assert.equal(form.getAttribute('target'), '_self')
   form.submit()
@@ -293,7 +409,7 @@ test('login form submission captures a credential candidate for parent confirmat
   const form = new Form()
   form.setAttribute('method', 'POST')
   form.querySelectorAll = selector => selector === 'input[type="password"]' ? [secret] : selector === 'input' ? [user, secret] : []
-  listeners.get('submit')({ target: form, preventDefault() {} })
+  listeners.get('document:submit')({ target: form, preventDefault() {} })
   const candidate = sent.find(data => data.type === 'dsh.browser.guest.credentials.candidate')
   assert.equal(candidate.loadId, 7)
   assert.equal(candidate.url, 'https://ordinary.example/dir/page')
@@ -303,12 +419,12 @@ test('login form submission captures a credential candidate for parent confirmat
   sent.length = 0
   context.top = {}
   secret.value = 'correct horse'
-  listeners.get('submit')({ target: form, preventDefault() {} })
+  listeners.get('document:submit')({ target: form, preventDefault() {} })
   assert.equal(sent.some(data => data.type === 'dsh.browser.guest.credentials.candidate'), false,
     'nested guest credentials must not be exposed to their embedder')
   context.top = context.parent
   secret.value = ''
-  listeners.get('submit')({ target: form, preventDefault() {} })
+  listeners.get('document:submit')({ target: form, preventDefault() {} })
   assert.equal(sent.some(data => data.type === 'dsh.browser.guest.credentials.candidate'), false)
 })
 
@@ -330,7 +446,7 @@ test('button-and-fetch login submissions capture the credential candidate withou
   assert.equal(sent.some(data => data.type === 'dsh.browser.guest.credentials.candidate'), false,
     'an unrelated credentialed-looking fetch is not enough without a user login activation')
 
-  listeners.get('click')({ target: button, preventDefault() {} })
+  listeners.get('document:click')({ target: button, preventDefault() {} })
   assert.equal(sent.some(data => data.type === 'dsh.browser.guest.credentials.candidate'), false,
     'the click alone does not claim a login happened before any submission')
   await context.fetch('/api/login', { method: 'POST', body: JSON.stringify({ email: user.value, password: secret.value }) })
@@ -350,7 +466,7 @@ test('enter followed by a login XHR captures the credential candidate', async ()
   const user = input('text', 'person', 'username')
   const secret = input('password', 'correct horse', 'password')
   context.document.querySelectorAll = selector => selector === 'input' ? [user, secret] : []
-  listeners.get('keydown')({ key: 'Enter', target: secret })
+  listeners.get('document:keydown')({ key: 'Enter', target: secret })
   const xhr = new XHR()
   xhr.open('POST', '/api/login', true)
   xhr.send('username=person&password=correct+horse')
@@ -369,7 +485,7 @@ test('a login fetch still captures the credential snapshot when the handler clea
   const secret = input('password', 'correct horse', 'password')
   context.document.querySelectorAll = selector => selector === 'input' ? [user, secret] : []
   const button = { tagName: 'BUTTON', type: 'button', getAttribute: () => null }
-  listeners.get('click')({ target: button, preventDefault() {} })
+  listeners.get('document:click')({ target: button, preventDefault() {} })
   secret.value = ''
   await context.fetch('/api/login', { method: 'POST', body: JSON.stringify({ email: user.value, password: 'correct horse' }) })
   const candidate = sent.find(data => data.type === 'dsh.browser.guest.credentials.candidate')
@@ -387,7 +503,7 @@ test('a labelled sign-in button captures even when the request body is opaque', 
   const secret = input('password', 'correct horse', 'password')
   context.document.querySelectorAll = selector => selector === 'input' ? [user, secret] : []
   const button = { tagName: 'BUTTON', type: 'button', textContent: 'Sign in', getAttribute: () => null }
-  listeners.get('click')({ target: button, preventDefault() {} })
+  listeners.get('document:click')({ target: button, preventDefault() {} })
   await context.fetch('/api/login', { method: 'POST', body: JSON.stringify({ proof: 'client-side-proof' }) })
   const candidate = sent.find(data => data.type === 'dsh.browser.guest.credentials.candidate')
   assert.equal(candidate.username, 'person@example.com')
@@ -403,7 +519,7 @@ test('a telemetry post after an unlabelled button click does not capture credent
   const secret = input('password', 'correct horse', 'password')
   context.document.querySelectorAll = selector => selector === 'input' ? [user, secret] : []
   const show = { tagName: 'BUTTON', type: 'button', textContent: 'show', getAttribute: () => null }
-  listeners.get('click')({ target: show, preventDefault() {} })
+  listeners.get('document:click')({ target: show, preventDefault() {} })
   await context.fetch('/api/telemetry', { method: 'POST', body: JSON.stringify({ event: 'show-password' }) })
   assert.equal(sent.some(data => data.type === 'dsh.browser.guest.credentials.candidate'), false)
   await context.fetch('/api/login', { method: 'POST', body: JSON.stringify({ email: user.value, password: secret.value }) })
@@ -421,7 +537,7 @@ test('an unlabelled sign-in button is confirmed through a Request body', async (
   const secret = input('password', 'correct horse', 'password')
   context.document.querySelectorAll = selector => selector === 'input' ? [user, secret] : []
   const button = { tagName: 'BUTTON', type: 'button', getAttribute: () => null }
-  listeners.get('click')({ target: button, preventDefault() {} })
+  listeners.get('document:click')({ target: button, preventDefault() {} })
   await context.fetch(new Request('https://ordinary.example/api/login', {
     method: 'POST', body: JSON.stringify({ email: user.value, password: secret.value }) }))
   await new Promise(resolve => setImmediate(resolve))
@@ -442,7 +558,7 @@ test('an unhinted form username is preferred over an unrelated hinted email else
   const form = { tagName: 'FORM', querySelectorAll: selector => selector === 'input' ? [user, secret] : [] }
   const button = { tagName: 'BUTTON', type: 'button', parentNode: form, getAttribute: () => null }
   context.document.querySelectorAll = selector => selector === 'input' ? [outside, user, secret] : []
-  listeners.get('click')({ target: button, preventDefault() {} })
+  listeners.get('document:click')({ target: button, preventDefault() {} })
   await context.fetch('/api/login', { method: 'POST', body: JSON.stringify({ username: user.value, password: secret.value }) })
   const candidate = sent.find(data => data.type === 'dsh.browser.guest.credentials.candidate')
   assert.equal(candidate.username, 'person')
@@ -455,10 +571,10 @@ test('explicit noopener window.open, blank links and GET forms dispatch URL-only
   listeners.get('message')({ source: context.parent, data: { type: 'dsh.browser.guest.navigation.request', loadId: 7 } })
   assert.equal(context.open('../child', '_blank', 'noopener'), null)
   const link = new Element(); link.tagName = 'A'; link.setAttribute('href', '/linked'); link.setAttribute('target', '_blank')
-  listeners.get('click')({ target: link, preventDefault() {} })
+  listeners.get('document:click')({ target: link, preventDefault() {} })
   const form = new Form(); form.setAttribute('target', '_blank'); form.setAttribute('action', '/search')
   let prevented = false
-  listeners.get('submit')({ target: form, preventDefault() { prevented = true } })
+  listeners.get('document:submit')({ target: form, preventDefault() { prevented = true } })
   assert.equal(prevented, true)
   assert.deepEqual(requests.map(({ mode, url, loadId, requestId }) => [mode, url, loadId, requestId]), [
     ['url-only', 'https://ordinary.example/child', 7, 1],
@@ -478,7 +594,7 @@ test('native opener, named targets, blank children, POST targets and unready tab
     assert.throws(() => context.open(...args), error => error.code === 'BROWSER_NATIVE_CHILD_UNAVAILABLE')
   }
   const form = new Form(); form.setAttribute('target', '_blank'); form.setAttribute('method', 'POST')
-  listeners.get('submit')({ target: form, preventDefault() {} })
+  listeners.get('document:submit')({ target: form, preventDefault() {} })
   form.submit()
   assert.notEqual(form.submitted, true)
   assert.ok(requests.every(request => request.mode === 'native-opener'))
@@ -505,7 +621,7 @@ test('download anchors keep native cancellation and carry attachment markers in 
     if (filename === 'report.pdf') anchor.setAttribute('target', '_blank')
     if (filename === '') observers[0].callback([{ type: 'attributes', target: anchor }])
     let prevented = false
-    listeners.get('click')({ target: { parentNode: anchor }, preventDefault() { prevented = true } })
+    listeners.get('document:click')({ target: { parentNode: anchor }, preventDefault() { prevented = true } })
     assert.equal(prevented, false)
     const marked = new URL(anchor.getAttribute('href'), 'https://dsh.example')
     assert.equal(marked.pathname, GUEST_ROUTE)
@@ -581,7 +697,52 @@ test('observer proxies parsed resource subtrees and attribute mutations without 
   observer.callback([{ type: 'childList', addedNodes: [] }])
   assert.doesNotThrow(() => observer.callback([{ type: 'attributes', target: { nodeType: 1 } }]))
   assert.equal(writes, 6)
-  assert.equal(observers.length, 1)
+  assert.equal(observers.length, 2)
+  assert.deepEqual(Array.from(observers[1].options.attributeFilter), ['hidden', 'aria-hidden', 'class', 'style'])
   vm.runInContext(guestRuntimeScript('https://ignored.example/'), context)
-  assert.equal(observers.length, 1)
+  assert.equal(observers.length, 2)
+})
+
+test('the guest executes authenticated automation scripts and returns serializable values', async () => {
+  const { context, listeners } = page()
+  const sent = []
+  context.parent.postMessage = data => sent.push(data)
+  listeners.get('message')({ source: context.parent, origin: 'https://dsh.example',
+    data: { type: 'dsh.browser.guest.navigation.request', loadId: 7 } })
+  const navigation = sent.find(data => data.type === 'dsh.browser.guest.navigation')
+  assert.ok(navigation)
+  sent.length = 0
+  listeners.get('message')({ source: context.parent, origin: 'https://dsh.example',
+    data: {
+      type: 'dsh.browser.guest.reference.request', operation: 'automation', requestId: 1,
+      loadId: 7, documentId: navigation.documentId, url: 'https://ordinary.example/dir/page',
+      spec: { script: '(async (left, right) => ({ total: left + right, logical: window.__dshGuestLocation.href }))(20, 22)', args: [] },
+    } })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const ack = sent.find(data => data.type === 'dsh.browser.guest.reference.ack')
+  assert.ok(ack)
+  assert.equal(ack.ok, true)
+  assert.equal(ack.value.value.total, 42)
+  assert.equal(ack.value.value.logical, 'https://ordinary.example/dir/page')
+})
+
+test('the guest automation channel reports page exceptions without dropping the ack', async () => {
+  const { context, listeners } = page()
+  const sent = []
+  context.parent.postMessage = data => sent.push(data)
+  listeners.get('message')({ source: context.parent, origin: 'https://dsh.example',
+    data: { type: 'dsh.browser.guest.navigation.request', loadId: 3 } })
+  const navigation = sent.find(data => data.type === 'dsh.browser.guest.navigation')
+  sent.length = 0
+  listeners.get('message')({ source: context.parent, origin: 'https://dsh.example',
+    data: {
+      type: 'dsh.browser.guest.reference.request', operation: 'automation', requestId: 1,
+      loadId: 3, documentId: navigation.documentId, url: 'https://ordinary.example/dir/page',
+      spec: { script: 'missingAutomationFunction()' },
+    } })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const ack = sent.find(data => data.type === 'dsh.browser.guest.reference.ack')
+  assert.ok(ack)
+  assert.equal(ack.ok, true)
+  assert.match(String(ack.value.exception), /missingAutomationFunction/)
 })

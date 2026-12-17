@@ -1,4 +1,5 @@
 import { compatUserAction } from '../../compat/user-actions.ts'
+import { createTotpCode } from './credentials-totp-code.ts'
 import {
   AUTOMATIC_MAINTENANCE_ROUTE,
   COMPAT_REPORT_ROUTE,
@@ -31,10 +32,13 @@ export function createPanelSections({
 }) {
   const { Dropdown, Toggle } = controls
   const translateNow = key => getTranslate()(key)
+  const TotpCode = createTotpCode({ h, useEffect, useState })
   const ROUTE = SETTINGS_ROUTE
 function DeliverySettings({ delivery, busy, onSave }) {
   const t = translateNow
   const [invalid, setInvalid] = useState(false)
+  const [onFail, setOnFail] = useState(delivery?.onFail ?? "keep-local")
+  useEffect(() => { setOnFail(delivery?.onFail ?? "keep-local") }, [delivery?.onFail])
   const toolPattern = /^[A-Za-z0-9_.-]+$/
   const submit = event => {
     event.preventDefault()
@@ -74,9 +78,12 @@ function DeliverySettings({ delivery, busy, onSave }) {
     h("fieldset", { key: "fields", disabled: busy, style: { border: 0, margin: 0, padding: 0, display: "grid", gap: "10px" } }, [
       field("tool", h("input", { key: "control", name: "tool", className: "dsh-bb-input", defaultValue: delivery?.tool ?? "", placeholder: "lark_drive_upload" })),
       field("args", h("textarea", { key: "control", name: "args", className: "dsh-bb-input", rows: 3, defaultValue: JSON.stringify(delivery?.args ?? { file_path: "{path}" }, null, 2) })),
-      field("onFail", h("select", { key: "control", name: "onFail", className: "dsh-bb-input", defaultValue: delivery?.onFail ?? "keep-local" }, [
-        h("option", { key: "keep", value: "keep-local" }, t("delivery.onFail.keep")),
-        h("option", { key: "stop", value: "stop" }, t("delivery.onFail.stop")),
+      field("onFail", h("span", { key: "control", className: "dsh-bb-delivery-failure" }, [
+        h("input", { key: "value", type: "hidden", name: "onFail", value: onFail }),
+        h(Dropdown, { key: "dropdown", label: t("delivery.onFail"), value: onFail, disabled: busy, onChange: setOnFail, options: [
+          { value: "keep-local", label: t("delivery.onFail.keep") },
+          { value: "stop", label: t("delivery.onFail.stop") },
+        ] }),
       ])),
       field("sites", h("textarea", { key: "control", name: "sites", className: "dsh-bb-input", rows: 3, defaultValue: Object.entries(delivery?.sites ?? {}).map(([host, tool]) => host + "=" + tool).join("\n") })),
       h("div", { key: "actions" }, h("button", { type: "submit", style: styles.button }, t("delivery.save"))),
@@ -168,23 +175,41 @@ function CookieDiagnostics() {
 /** Account/password vault management. Metadata only is listed; passwords are write-only. */
 function CredentialsSettings() {
   const t = translateNow
+  const tt = (key, fallback) => {
+    const value = t(key)
+    return value === key ? fallback : value
+  }
   const [items, setItems] = useState(null)
   const [protection, setProtection] = useState(null)
+  const [audit, setAudit] = useState(null)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState(null)
   const [formOpen, setFormOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  const [filter, setFilter] = useState("all")
+  const [passwordVisible, setPasswordVisible] = useState(false)
+  useEffect(() => { setPasswordVisible(false) }, [editing?.id, formOpen])
   const alive = useRef(true)
 
   const load = useCallback(() => {
     setError("")
-    fetch(CREDENTIALS_ROUTE, { headers: { accept: "application/json" } })
+    fetch(CREDENTIALS_ROUTE + "?includeDeleted=1", { headers: { accept: "application/json" } })
       .then(async response => {
         const data = await response.json().catch(() => ({}))
         if (!response.ok || data.ok !== true) throw new Error(data.error || `HTTP ${response.status}`)
         if (!alive.current) return
         setItems(data.credentials || [])
         setProtection(data.protection || null)
+        return fetch(CREDENTIALS_ROUTE, {
+          method: "POST",
+          headers: { accept: "application/json", "content-type": "application/json" },
+          body: JSON.stringify({ action: "audit" }),
+        })
+      }).then(async response => {
+        if (response === undefined) return
+        const data = await response.json().catch(() => ({}))
+        if (response.ok && data.ok === true && alive.current) setAudit(data.audit)
       })
       .catch(failure => { if (alive.current) setError(String(failure && failure.message ? failure.message : failure)) })
   }, [])
@@ -203,12 +228,13 @@ function CredentialsSettings() {
     const username = fields.namedItem("username").value.trim()
     const password = fields.namedItem("password").value
     const note = fields.namedItem("note").value.trim()
+    const totpSecret = fields.namedItem("totpSecret").value.trim()
     if (busy || origin === "" || username === "" || (editing === null && password === "")) return
     setBusy(true)
     setError("")
     const body = editing === null
-      ? { action: "add", origin, username, password, note }
-      : { action: "update", id: editing.id, username, note, ...(password === "" ? {} : { password }) }
+      ? { action: "add", origin, username, password, note, totpSecret }
+      : { action: "update", id: editing.id, username, note, ...(totpSecret === "" ? {} : { totpSecret }), ...(password === "" ? {} : { password }) }
     fetch(CREDENTIALS_ROUTE, {
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json" },
@@ -218,6 +244,7 @@ function CredentialsSettings() {
       if (!response.ok || data.ok !== true) throw new Error(data.error || `HTTP ${response.status}`)
       if (!alive.current) return
       fields.namedItem("password").value = ""
+      fields.namedItem("totpSecret").value = ""
       setEditing(null)
       setFormOpen(false)
       announceCredentialsChanged()
@@ -226,14 +253,14 @@ function CredentialsSettings() {
       .finally(() => { if (alive.current) setBusy(false) })
   }
 
-  const remove = item => {
-    if (!window.confirm(t("passwords.confirmDelete").replace("{account}", `${item.username} · ${item.origin}`))) return
+  const credentialAction = (item, action, confirmKey) => {
+    if (confirmKey !== undefined && !window.confirm(tt(confirmKey, confirmKey === "passwords.confirmDelete" ? "Delete the saved password for {account}?" : "Permanently delete this credential?").replace("{account}", `${item.username} · ${item.origin}`))) return
     setBusy(true)
     setError("")
     fetch(CREDENTIALS_ROUTE, {
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json" },
-      body: JSON.stringify({ action: "remove", id: item.id }),
+      body: JSON.stringify({ action, id: item.id }),
     }).then(async response => {
       const data = await response.json().catch(() => ({}))
       if (!response.ok || data.ok !== true) throw new Error(data.error || `HTTP ${response.status}`)
@@ -244,42 +271,139 @@ function CredentialsSettings() {
   }
 
   const field = (name, control, hintKey) => h("label", { key: name, style: styles.label }, [
-    h("span", { key: "label" }, t("passwords." + name)),
+    h("span", { key: "label" }, tt("passwords." + name, name === "totpSecret" ? "2FA secret" : name[0].toUpperCase() + name.slice(1))),
     control,
     hintKey ? h("span", { key: "hint", style: styles.hint }, t(hintKey)) : null,
   ])
 
+  const generatePassword = event => {
+    const form = event.currentTarget.closest("form")
+    const input = form?.elements.namedItem("password")
+    if (input === null || input === undefined) return
+    fetch(CREDENTIALS_ROUTE, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({ action: "generate-password" }),
+    }).then(async response => {
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || data.ok !== true) throw new Error(data.error || `HTTP ${response.status}`)
+      input.value = data.password
+    }).catch(failure => setError(String(failure && failure.message ? failure.message : failure)))
+  }
+
+  const auditFlags = new Map((audit?.entries ?? []).map(row => [row.id, row.flags]))
+  const insecure = item => {
+    const flags = auditFlags.get(item.id)
+    return flags !== undefined && (flags.weak || flags.reused || flags.insecureHttp)
+  }
+  const rows = items ?? []
+  const activeRows = rows.filter(item => item.deletedAt === undefined)
+  const searched = rows.filter(item => query.trim() === "" || `${item.username} ${item.origin} ${item.note ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()))
+  const visible = searched.filter(item => {
+    if (filter === "deleted") return item.deletedAt !== undefined
+    if (item.deletedAt !== undefined) return false
+    if (filter === "totp") return item.hasTotp === true
+    if (filter === "security") return insecure(item)
+    return true
+  })
+  const counts = {
+    all: activeRows.length,
+    totp: activeRows.filter(item => item.hasTotp === true).length,
+    security: activeRows.filter(item => insecure(item)).length,
+    deleted: rows.filter(item => item.deletedAt !== undefined).length,
+  }
+  const pill = (name, label) => h("button", {
+    key: name,
+    type: "button",
+    style: { ...styles.button, ...styles.filterPill, ...(filter === name ? styles.filterSelected : {}) },
+    "aria-pressed": filter === name,
+    onClick: () => setFilter(name),
+  }, `${label} ${counts[name]}`)
+
+  const levelCode = protection?.securityLevel || "file-only"
   return h("div", { key: "passwords" }, [
-    protection?.backend ? h("p", { key: "protection", role: "status", style: styles.hint }, t("passwords.protection").replace("{backend}", protection.displayName || protection.backend).replace("{level}", t("passwords.security." + (protection.securityLevel || "file-only")))) : null,
-    protection?.migrationRecommended ? h("p", { key: "migration", role: "status", style: styles.hint }, t("passwords.migrationRecommended")) : null,
-    protection?.warning ? h("p", { key: "warning", role: "status", style: styles.hint }, t("passwords.fileKeyWarning")) : null,
+    protection?.backend ? h("p", { key: "protection", role: "status", style: styles.hint }, t("passwords.protection").replace("{backend}", protection.displayName || protection.backend).replace("{level}", tt("passwords.security." + levelCode, levelCode))) : null,
     items === null && error === "" ? h("p", { key: "loading", role: "status", style: styles.hint }, t("loading")) : null,
     error !== "" ? h("p", { key: "error", role: "alert", style: styles.error }, error) : null,
-    ...(items || []).map(item => h("div", { key: item.id, className: "dsh-bb-row", style: styles.row }, [
-      h("span", { key: "text", style: styles.label }, [
-        h("span", { key: "label" }, item.username),
-        h("span", { key: "hint", style: styles.hint }, item.origin + (item.lastUsedAt ? " · " + item.lastUsedAt.slice(0, 10) : "")),
+    h("div", { key: "toolbar", style: { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", margin: "8px 0 10px" } }, [
+      h("input", {
+        key: "search",
+        className: "dsh-bb-input",
+        style: { flex: "1 1 200px", minWidth: "160px" },
+        value: query,
+        placeholder: tt("passwords.search", "Search accounts"),
+        "aria-label": tt("passwords.search", "Search accounts"),
+        onInput: event => setQuery(event.currentTarget.value),
+      }),
+      h("div", { key: "filters", style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } }, [
+        pill("all", tt("passwords.filter.all", "All")),
+        pill("totp", tt("passwords.filter.totp", "2FA Codes")),
+        pill("security", tt("passwords.filter.security", "Security")),
+        pill("deleted", tt("passwords.filter.deleted", "Deleted")),
       ]),
-      h("span", { key: "actions", style: { display: "flex", gap: "6px" } }, [
-        h("button", { key: "edit", type: "button", style: styles.button, disabled: busy, onClick: () => { setEditing(item); setFormOpen(true) } }, t("passwords.edit")),
-        h("button", { key: "delete", type: "button", style: styles.button, disabled: busy, onClick: () => remove(item) }, t("passwords.delete")),
-      ]),
-    ])),
-    h("details", { key: "editor", open: formOpen, onToggle: event => setFormOpen(event.currentTarget.open), style: { marginTop: "8px" } }, [
-      h("summary", { key: "summary", style: { cursor: "pointer" } }, editing === null ? t("passwords.add") : t("passwords.edit")),
-      h("form", { key: editing?.id ?? "new", onSubmit: submit, style: { marginTop: "8px" } }, [
+      h("button", {
+        key: "add-trigger",
+        type: "button",
+        className: "dsh-bb-primary",
+        style: { marginLeft: "auto" },
+        disabled: busy,
+        onClick: () => {
+          if (formOpen && editing === null) setFormOpen(false)
+          else { setEditing(null); setFormOpen(true) }
+        },
+      }, "+ " + t("passwords.add")),
+    ]),
+    ...visible.map(item => {
+      const flags = auditFlags.get(item.id)
+      const warnings = flags === undefined ? [] : [
+        flags.weak ? tt("passwords.audit.weak", "weak") : "",
+        flags.reused ? tt("passwords.audit.reused", "reused") : "",
+        flags.insecureHttp ? tt("passwords.audit.insecureHttp", "HTTP") : "",
+      ].filter(Boolean)
+      return h("div", { key: item.id, className: "dsh-bb-row dsh-bb-vault-card", style: styles.row }, [
+        h("span", { key: "text", style: { ...styles.label, flex: "1 1 180px", minWidth: 0, overflowWrap: "anywhere", cursor: "default" } }, [
+          h("span", { key: "label", style: { fontWeight: 600, fontSize: "14px" } }, item.username),
+          h("span", { key: "hint", style: styles.hint }, item.origin + (item.deletedAt ? ` · ${tt("passwords.deleted", "deleted")} ${item.deletedAt.slice(0, 10)}` : item.lastUsedAt ? " · " + item.lastUsedAt.slice(0, 10) : "")),
+          warnings.length > 0 ? h("span", { key: "warnings", role: "status", style: styles.error }, warnings.join(" · ")) : null,
+          filter === "totp" && item.hasTotp === true ? h(TotpCode, { key: "totp", item }) : null,
+        ]),
+        h("span", { key: "actions", style: { display: "flex", gap: "6px", flexWrap: "wrap" } }, item.deletedAt !== undefined ? [
+          h("button", { key: "restore", type: "button", style: styles.button, disabled: busy, onClick: () => credentialAction(item, "restore") }, tt("passwords.restore", "Restore")),
+          h("button", { key: "purge", type: "button", className: "dsh-bb-danger", style: { ...styles.button, ...styles.dangerButton }, disabled: busy, onClick: () => credentialAction(item, "purge", "passwords.confirmPurge") }, tt("passwords.purge", "Purge")),
+        ] : [
+          h("button", { key: "edit", type: "button", style: styles.button, disabled: busy, onClick: () => { setEditing(item); setFormOpen(true) } }, t("passwords.edit")),
+          h("button", { key: "delete", type: "button", className: "dsh-bb-danger", style: { ...styles.button, ...styles.dangerButton }, disabled: busy, onClick: () => credentialAction(item, "remove", "passwords.confirmDelete") }, t("passwords.delete")),
+        ]),
+      ])
+    }),
+    visible.length === 0 && items !== null ? h("p", { key: "empty", style: styles.hint }, tt("passwords.empty", "No matching accounts.")) : null,
+    formOpen ? h("div", { key: "editor", className: "dsh-bb-vault-card", style: { marginTop: "10px", padding: "12px 14px" } }, [
+      h("div", { key: "head", style: { fontWeight: 600, fontSize: "13px", marginBottom: "10px" } }, editing === null ? t("passwords.add") : t("passwords.edit")),
+      h("form", { key: editing?.id ?? "new", onSubmit: submit }, [
         h("fieldset", { key: "fields", disabled: busy, style: { border: 0, margin: 0, padding: 0, display: "grid", gap: "10px" } }, [
-          editing === null ? field("origin", h("input", { key: "control", name: "origin", className: "dsh-bb-input", required: true, placeholder: "https://example.com" }), "passwords.originHint") : null,
+          editing === null ? field("origin", h("input", { key: "control", name: "origin", className: "dsh-bb-input", required: true, placeholder: "https://example.com" })) : null,
           field("username", h("input", { key: "control", name: "username", className: "dsh-bb-input", required: true, defaultValue: editing?.username ?? "", autoComplete: "off" })),
-          field("password", h("input", { key: "control", name: "password", type: "password", className: "dsh-bb-input", required: editing === null, autoComplete: "new-password" }), editing === null ? undefined : "passwords.keepPassword"),
+          field("password", h("span", { key: "control", className: "dsh-bb-password-controls" }, [
+            h("span", { key: "entry", className: "dsh-bb-password-entry" }, [
+              h("input", { key: "input", name: "password", type: passwordVisible ? "text" : "password", className: "dsh-bb-input", required: editing === null, autoComplete: "new-password" }),
+              h("button", { key: "visibility", type: "button", className: "dsh-bb-password-eye", "aria-label": passwordVisible ? tt("passwords.hide", "Hide password") : tt("passwords.show", "Show password"), "aria-pressed": passwordVisible, onClick: () => setPasswordVisible(value => !value) },
+                h("svg", { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, [
+                  h("path", { key: "outline", d: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" }),
+                  h("circle", { key: "pupil", cx: 12, cy: 12, r: 3 }),
+                  passwordVisible ? h("path", { key: "slash", d: "m3 3 18 18" }) : null,
+                ])),
+            ]),
+            h("button", { key: "generate", type: "button", style: styles.button, onClick: generatePassword }, tt("passwords.generate", "Generate")),
+          ])),
+          field("totpSecret", h("input", { key: "control", name: "totpSecret", className: "dsh-bb-input", autoComplete: "off", placeholder: "Base32 or otpauth://totp/…" })),
           field("note", h("input", { key: "control", name: "note", className: "dsh-bb-input", defaultValue: editing?.note ?? "", autoComplete: "off" })),
-          h("div", { key: "actions", style: { display: "flex", gap: "8px" } }, [
-            h("button", { key: "save", type: "submit", style: styles.button, disabled: busy }, editing === null ? t("passwords.add") : t("passwords.save")),
-            editing !== null ? h("button", { key: "cancel", type: "button", style: styles.button, disabled: busy, onClick: () => { setEditing(null); setFormOpen(false) } }, t("passwords.cancel")) : null,
+          h("div", { key: "actions", style: { display: "flex", gap: "8px", justifyContent: "flex-end" } }, [
+            h("button", { key: "cancel", type: "button", style: styles.button, disabled: busy, onClick: () => { setEditing(null); setFormOpen(false) } }, t("passwords.cancel")),
+            h("button", { key: "save", type: "submit", className: "dsh-bb-primary", disabled: busy }, editing === null ? t("passwords.add") : t("passwords.save")),
           ]),
         ]),
       ]),
-    ]),
+    ]) : null,
   ])
 }
 

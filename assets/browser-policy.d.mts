@@ -3,6 +3,7 @@ export const LOOPBACK_IPV4: string
 export const URL_PARSE_BASE: string
 export const SETTINGS_ROUTE: string
 export const CREDENTIALS_ROUTE: string
+export const AUTOFILL_PROFILE_ROUTE: string
 export const COOKIE_STATUS_ROUTE: string
 export const EXTENSION_INSTALL_ROUTE: string
 export const DEFAULT_OPERATION_TIMEOUT_MS: number
@@ -26,7 +27,7 @@ export const TOOL_DEFAULT_TIMEOUT_MS: number
 export const TOOL_WAIT_RESERVE_MS: number
 /** Shortest wait budget a tool call is given, whatever its budget. */
 export const TOOL_WAIT_MIN_MS: number
-/** Most fields dsh_browser_fill accepts in one batch. */
+/** Most fields dsh_browser_input accepts in one batch. */
 export const MAX_FILL_FIELDS: number
 /** Default and largest per-cell deadline of dsh_browser_code. */
 export const CODE_TOOL_DEFAULT_TIMEOUT_MS: number
@@ -52,6 +53,7 @@ export const PREVIEW_SESSIONS_ROUTE: string
 export const BRIDGE_STATUS_ROUTE: string
 export const GUEST_ROUTE: string
 export const GUEST_ACCESS_ROUTE: string
+export const GUEST_DOCUMENT_ROUTE: string
 export const GUEST_ACCESS_REVOKE_ROUTE: string
 export const GUEST_ACCESS_PARAM: string
 export const GUEST_DOWNLOAD_PARAM: string
@@ -64,6 +66,7 @@ export const HOST_PATCH_ROUTE: string
 export const AUTOMATIC_MAINTENANCE_ROUTE: string
 export const TAKEOVER_ROUTE: string
 export const WEB_SOURCE_ROUTE: string
+export const WEB_PANEL_AUTOMATION_ROUTE: string;
 export const WEB_BROWSER_SANDBOX: string
 export const RELAXED_BROWSER_SANDBOX: string
 export const COMPAT_REPORT_ROUTE: string

@@ -56,7 +56,7 @@ function mount(overrides = {}, owner = 'panel-task') {
 const operations = [
   ['snapshot', {}], ['a11y', {}], ['content', { format: 'txt' }],
   ['scrape', { item: '.item', fields: { title: 'h2' } }], ['screenshot', {}],
-  ['click', { target: { by: 'css', value: '#go' } }], ['type', { text: 'hello' }],
+  ['click', { target: { by: 'css', value: '#go' } }], ['input', { value: 'hello', mode: 'key-events' }],
   ['upload', { target: { by: 'css', value: '#file' }, path: join(home, 'upload.txt') }],
   ['download', { url: 'https://example.com/file', savePath: join(home, 'download.txt') }],
   ['reference_capture', {}],
@@ -95,7 +95,7 @@ test('explicit panel use refuses a host without a controllable sidebar without c
   })
   for (const [name, args] of [...operations, ['state', {}]]) await assert.rejects(run(name, args), /nothing is open/)
   assert.deepEqual(calls, [], 'neither a static refetch nor another browser was used')
-  await run('reset_session')
+  await run('reset', { scope: 'session' })
   await assert.rejects(run('a11y'), /nothing is open/)
 })
 

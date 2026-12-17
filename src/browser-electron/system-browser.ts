@@ -68,7 +68,7 @@ export class SystemBrowserViewHost extends SystemBrowserLifecycle implements Ele
    * Chrome and Edge own their own page creation. A click on a link that opens a new page — or any
    * `window.open` — produces a page the provider never asked for, and nothing reports it back.
    * Those pages are real: they hold memory and stay until something closes them. Measured on a real
-   * window: four pages present while `dsh_browser_list_tabs` reported one.
+   * window: four pages present while `dsh_browser_tabs action=list` reported one.
    *
    * Pages this host opened are EXCLUDED here rather than deduplicated by the caller, because the
    * caller cannot do it: the provider knows a tab by its own id, the carrier knows a page by its
@@ -167,6 +167,14 @@ export class SystemBrowserViewHost extends SystemBrowserLifecycle implements Ele
           throw new Error('dsh-builtin-browser: browser is not running')
         }
         client = liveClient
+      }
+      if (options?.sessionId !== undefined) {
+        try {
+          return (await client.send(method, params, options.sessionId) ?? {}) as Record<string, unknown>
+        } catch (error) {
+          if (error instanceof Error && /timed out/.test(error.message)) this.clientSuspect = true
+          throw error
+        }
       }
       const cachedView = this.views.get(viewId)
       if (cachedView !== undefined && cachedView.client === client) {

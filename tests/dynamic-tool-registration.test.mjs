@@ -10,7 +10,7 @@ const root = await mkdtemp(join(tmpdir(), 'dsh-dynamic-tools-'))
 process.env.DSH_HOME = root
 const settingsFile = join(root, 'dsh-builtin-browser-host', 'settings.json')
 
-function mount(surface = 'tools') {
+function mount(surface = 'tools', config = {}) {
   const tools = new Map()
   const disposers = []
   const ctx = {
@@ -25,7 +25,7 @@ function mount(surface = 'tools') {
     effect: fn => { disposers.push(fn()) },
     logger: { warn() {} },
   }
-  apply(ctx, { surface })
+  apply(ctx, { ...config, surface })
   return { tools, dispose: () => { for (const dispose of disposers.splice(0)) dispose?.() } }
 }
 
@@ -64,6 +64,47 @@ test('credential gate changes unregister and restore the auth tool without resta
   }
 })
 
+test('navigation loads only consolidated tools, history/replay stay in more, and tab validation is explicit', async () => {
+  await mkdir(join(root, 'dsh-builtin-browser-host'), { recursive: true })
+  await writeFile(settingsFile, JSON.stringify({ actions: { allowCredentialWrite: true } }))
+  const mounted = mount('core')
+  try {
+    const exec = { agent: { id: 'navigation-consolidation-task' } }
+    await mounted.tools.get('dsh_browser_load_tools').execute({ groups: ['navigation'] }, exec)
+    assert.equal(mounted.tools.has('dsh_browser_navigate'), true)
+    assert.equal(mounted.tools.has('dsh_browser_tabs'), true)
+    assert.equal(mounted.tools.has('dsh_browser_download'), true)
+    assert.equal(mounted.tools.has('dsh_browser_visited'), true)
+    for (const removed of ['dsh_browser_back', 'dsh_browser_forward', 'dsh_browser_refresh', 'dsh_browser_list_tabs', 'dsh_browser_switch_tab', 'dsh_browser_close_tab']) {
+      assert.equal(mounted.tools.has(removed), false, `${removed} must not remain a standalone tool`)
+    }
+    assert.equal(mounted.tools.has('dsh_browser_history'), false, 'history does not load with navigation')
+    assert.equal(mounted.tools.has('dsh_browser_replay'), false, 'replay does not load with navigation')
+
+    await mounted.tools.get('dsh_browser_load_tools').execute({ groups: ['more'] }, exec)
+    assert.equal(mounted.tools.has('dsh_browser_history'), true)
+    assert.equal(mounted.tools.has('dsh_browser_replay'), true)
+
+    await assert.rejects(
+      mounted.tools.get('dsh_browser_tabs').execute({ action: 'switch' }, exec),
+      /requires tabId/,
+    )
+    await assert.rejects(
+      mounted.tools.get('dsh_browser_navigate').execute({ action: 'sideways' }, exec),
+      /must be one of/,
+    )
+  } finally {
+    mounted.dispose()
+  }
+
+  const withoutTabs = mount('tools', { tabTools: false })
+  try {
+    assert.equal(withoutTabs.tools.has('dsh_browser_tabs'), false, 'tabTools=false still gates the consolidated tab tool')
+  } finally {
+    withoutTabs.dispose()
+  }
+})
+
 test('a group loaded while a tool is compatibility-hidden restores that tool when policy re-enables it', async () => {
   await mkdir(join(root, 'dsh-builtin-browser-host'), { recursive: true })
   await writeFile(settingsFile, JSON.stringify({ actions: { allowDownload: false, allowCredentialWrite: true } }))
@@ -76,6 +117,32 @@ test('a group loaded while a tool is compatibility-hidden restores that tool whe
 
     await writeFile(settingsFile, JSON.stringify({ actions: { allowDownload: true, allowCredentialWrite: true } }))
     await waitFor(() => mounted.tools.has('dsh_browser_download'), 'dsh_browser_download restoration after its group was loaded')
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('the worker-only task question gate never registers on either agent surface', async () => {
+  await mkdir(join(root, 'dsh-builtin-browser-host'), { recursive: true })
+  await writeFile(settingsFile, JSON.stringify({ actions: { allowCredentialWrite: true } }))
+  for (const surface of ['core', 'tools']) {
+    const mounted = mount(surface)
+    try {
+      // Wait for a session-group tool so the projection has settled, then confirm the
+      // worker gate is still absent: its schema is noise the main agent cannot act on.
+      await waitFor(() => mounted.tools.has(surface === 'tools' ? 'dsh_browser_reset' : 'dsh_browser_open'), `tool registration settled on ${surface}`)
+      assert.equal(mounted.tools.has('dsh_browser_task_question'), false, `${surface} surface must not expose the worker-only gate`)
+    } finally {
+      mounted.dispose()
+    }
+  }
+  // Loading every group on the core surface must not expose it either.
+  const mounted = mount('core')
+  try {
+    const exec = { agent: { id: 'dynamic-loader-task' } }
+    await mounted.tools.get('dsh_browser_load_tools').execute({ groups: ['interaction', 'forms', 'navigation', 'debug', 'auth', 'reference', 'tasks', 'session', 'more'] }, exec)
+    await waitFor(() => mounted.tools.has('dsh_browser_task_start'), 'dsh_browser_task_start registration after loading tasks')
+    assert.equal(mounted.tools.has('dsh_browser_task_question'), false, 'a loaded tasks group must not expose the worker-only gate')
   } finally {
     mounted.dispose()
   }

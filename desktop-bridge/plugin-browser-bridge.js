@@ -30,6 +30,7 @@ import { app, net, webContents } from 'electron'
 import { downloadWithElectronNetwork } from './download-electron-network.mjs'
 import { sidebarProxyConfig, parseSystemProxy, normalizeGuestUserAgent, shouldFallbackToSystemProxy, DEFAULT_SIDEBAR_PROXY_BYPASS } from './guest-proxy.mjs'
 import { nativeGuestRegistry } from './native-guests.mjs'
+import { createWebviewAutofill } from './webview-autofill.mjs'
 
 /**
  * The conversation's sidebar panel exists but the shell is not displaying that conversation, so no
@@ -327,7 +328,7 @@ const CDP_COMMAND_TIMEOUT_MS = 15_000
 /** The operation deadline belongs to the caller; the bridge only adds time for its own error reply. */
 const CDP_COMMAND_REPLY_GRACE_MS = 1_000
 
-async function dispatchCdp(guest, method, params) {
+async function dispatchCdp(guest, method, params, sessionId) {
   // Chromium's CDP keyboard handler can redirect a webview command to the embedder's
   // focused guest. Send text and keys to this exact guest instead, preserving OS focus.
   if (guest.getType() === 'webview') {
@@ -346,7 +347,7 @@ async function dispatchCdp(guest, method, params) {
     }
   }
   if (!guest.debugger.isAttached()) guest.debugger.attach('1.3')
-  return await guest.debugger.sendCommand(method, params ?? {})
+  return await guest.debugger.sendCommand(method, params ?? {}, sessionId)
 }
 
 async function answerCdp(id, method, running, deadline) {
@@ -369,14 +370,14 @@ async function answerCdp(id, method, running, deadline) {
   }
 }
 
-async function sendCdp(id, method, params, checkCurrent, deadline) {
+async function sendCdp(id, method, params, checkCurrent, deadline, sessionId) {
   const guest = guestById(id)
   if (guest === undefined || guest.isDestroyed()) throw new Error(`guest ${id} is not available`)
   // Runtime.terminateExecution is the recovery control plane, not another page operation.
   // Queueing it behind the execution it is meant to interrupt makes recovery impossible.
   if (method === 'Runtime.terminateExecution') {
     checkCurrent?.()
-    return await answerCdp(id, method, dispatchCdp(guest, method, params), deadline)
+    return await answerCdp(id, method, dispatchCdp(guest, method, params, sessionId), deadline)
   }
   let effect
   const execute = async () => {
@@ -386,7 +387,7 @@ async function sendCdp(id, method, params, checkCurrent, deadline) {
     if (Number.isFinite(deadline) && Date.now() >= deadline) {
       throw codedError('BROWSER_CDP_TIMEOUT', `cdp command ${method} on guest ${id} expired while queued and was not dispatched`)
     }
-    const running = dispatchCdp(current, method, params)
+    const running = dispatchCdp(current, method, params, sessionId)
     effect = running.catch(() => undefined)
     return await answerCdp(id, method, running, deadline)
   }
@@ -992,7 +993,7 @@ async function dispatch(request, checkCurrent, hooks) {
     return { ok: true, id: request.handle }
   }
   const guest = boundGuest(request.handle)
-  if (op === 'cdp') return { ok: true, result: await sendCdp(guest.id, String(request.method ?? ''), request.params, checkCurrent, request.deadline) }
+  if (op === 'cdp') return { ok: true, result: await sendCdp(guest.id, String(request.method ?? ''), request.params, checkCurrent, request.deadline, request.sessionId) }
   if (op === 'download') {
     const transfer = await downloadGuest(guest, request.url, request.savePath)
     return { ok: true, path: request.savePath, transfer }
@@ -1237,6 +1238,7 @@ export function stop() {
   try { current.server.close() } catch { /* already closed */ }
   try { current.application.off('will-quit', current.onQuit) } catch { /* ignore */ }
   try { current.application.off('web-contents-created', current.onGuestCreated) } catch { /* ignore */ }
+  try { current.webviewAutofill?.stop() } catch { /* ignore */ }
   try {
     const file = endpointFile(current.api?.dshHome)
     const endpoint = JSON.parse(readFileSync(file, 'utf8'))
@@ -1255,6 +1257,7 @@ export function start(api) {
     else stop()
   }
   const application = api?.app ?? app
+  const webviewAutofill = createWebviewAutofill({ resolveShell, listContents: () => webContents.getAllWebContents() })
   // Sidebar guests are created by the shell at any time (including after a
   // bridge reload), so configure both the existing guests and every future one.
   // Default policy is direct, which is fast but useless on a machine whose
@@ -1300,8 +1303,24 @@ export function start(api) {
     contents.on('did-fail-load', handler)
   }
 
+  // Drop any debugger attachment this process is still holding BEFORE arming webview autofill.
+  //
+  // An attachment belongs to the webContents, not to this module, so it outlives both the listener
+  // and the reload `main.js` performs when the file changes. A stale one is the worst kind of
+  // broken: `isAttached()` answers true, so the next bridge skips its own attach, and every command
+  // sent into it hangs — no error, no reply, nothing to see. A bridge that has JUST started has no
+  // attachments of its own, which makes whatever is attached right now a leftover: safe to drop,
+  // and exact. Detaching after the initial guest sweep instead raced autofill's first attach and
+  // could sever the debugger session it had just created. (If DevTools happens to be open on the
+  // shell it loses that session; the shell itself is unaffected, and that is the cheaper cost.)
+  try {
+    for (const contents of webContents.getAllWebContents()) {
+      try { if (contents.debugger.isAttached()) contents.debugger.detach() } catch { /* gone */ }
+    }
+  } catch { /* no webContents at all; nothing to detach */ }
   const onGuestCreated = (_event, contents) => {
     if (contents.getType() === 'webview') contents.setWindowOpenHandler?.(() => ({ action: 'deny' }))
+    webviewAutofill.attach(contents)
     void applySidebarGuestProxy(contents)
     attachProxyFallback(contents)
   }
@@ -1309,20 +1328,6 @@ export function start(api) {
   for (const contents of webContents.getAllWebContents()) {
     onGuestCreated(undefined, contents)
   }
-  // Drop any debugger attachment this process is still holding.
-  //
-  // An attachment belongs to the webContents, not to this module, so it outlives both the listener
-  // and the reload `main.js` performs when the file changes. A stale one is the worst kind of
-  // broken: `isAttached()` answers true, so the next bridge skips its own attach, and every command
-  // sent into it hangs — no error, no reply, nothing to see. A bridge that has JUST started has no
-  // attachments of its own, which makes whatever is attached right now a leftover: safe to drop,
-  // and exact. (If DevTools happens to be open on the shell it loses that session; the shell itself
-  // is unaffected, and that is the cheaper cost.)
-  try {
-    for (const contents of webContents.getAllWebContents()) {
-      try { if (contents.debugger.isAttached()) contents.debugger.detach() } catch { /* gone */ }
-    }
-  } catch { /* no webContents at all; nothing to detach */ }
   const token = randomBytes(24).toString('hex')
   const sockets = new Set()
   const server = createServer(socket => {
@@ -1436,6 +1441,6 @@ export function start(api) {
   keepalive.unref?.()
   const onQuit = () => stop()
   application.on('will-quit', onQuit)
-  globalThis[ACTIVE] = { server, keepalive, onQuit, onGuestCreated, stop, api, application, token, sockets }
+  globalThis[ACTIVE] = { server, keepalive, onQuit, onGuestCreated, stop, api, application, token, sockets, webviewAutofill }
   return server
 }

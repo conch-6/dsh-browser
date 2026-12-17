@@ -96,7 +96,7 @@ function Dropdown(props) {
       onKeyDown,
     }, [
       h("span", { key: "v" }, current === undefined ? "" : current.label),
-      h("span", { key: "c", className: "dsh-bb-dd-caret", "aria-hidden": "true" }, "\u25be"),
+      h("span", { key: "c", className: "dsh-bb-dd-caret", "aria-hidden": "true" }, h("svg", { width: 12, height: 12, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round" }, h("path", { d: "M4 6l4 4 4-4" }))),
     ]),
     open ? h("div", {
       key: "l",
@@ -229,7 +229,7 @@ function HostPatchControls() {
   ])
 }
 
-function Readiness({ channel, experimental = false } = {}) {
+function Readiness({ channel, systemProfile = "plugin", experimental = false } = {}) {
   useLocaleVersion()
   const t = translateNow
   const [runtime, setRuntime] = useState(null)
@@ -367,8 +367,9 @@ function Readiness({ channel, experimental = false } = {}) {
     if (bridgePending.current || busy || bridgeActive) return
     const desktopMenu = () => typeof document.querySelector === "function"
       ? document.querySelector("[data-windows-menu]")?.shadowRoot?.querySelector("button") : null
-    // Windows Desktop draws its own menu; macOS uses the native menu bar, so its Desktop preload is the proof.
-    const inDesktop = typeof desktopMenu()?.click === "function" || (globalThis.dshDesktop !== null && typeof globalThis.dshDesktop === "object")
+    const runningTauri = runtime?.shell?.kind === "tauri" && runtime.shell.running === true
+    // Windows hosts draw their own menu; macOS uses the native menu bar, so the host preload is the proof.
+    const inDesktop = runningTauri || typeof desktopMenu()?.click === "function" || (globalThis.dshDesktop !== null && typeof globalThis.dshDesktop === "object")
     if (!inDesktop) {
       setBridgeError({ key: "readiness.bridge.localOnly" })
       return
@@ -468,8 +469,10 @@ function Readiness({ channel, experimental = false } = {}) {
   // Desktop install on disk is not proof that THIS page is the Desktop shell, and the Web surface
   // has none of those three things. Defined before `stateLabel`, which must not report a bridge
   // state on the Web surface.
-  const isDesktop = typeof globalThis.dshDesktop === "object" && globalThis.dshDesktop !== null
+  const runningTauri = runtime.shell?.kind === "tauri" && runtime.shell.running === true
+  const isDesktop = runningTauri || typeof globalThis.dshDesktop === "object" && globalThis.dshDesktop !== null
   const isSystemCarrier = runtime.channel === 'chrome' || runtime.channel === 'edge'
+  const showExtensionSetup = experimental && isDesktop && isSystemCarrier && systemProfile === 'user'
   // A healthy bridge makes an older terminal failure stale: the record on disk is only replaced
   // when the next maintenance starts, so it must not keep colouring the panel red (issue #142).
   const bridgeHealthy = runtime.bridge.state === "installed" && runtime.bridge.running === true
@@ -506,8 +509,8 @@ function Readiness({ channel, experimental = false } = {}) {
   // `unsupported-layout`: the desktop is recognized, but this build has no host-patch spec for its
   // main entry. Offering the install would only produce a failure, so the panel explains the state
   // and points at the web sidebar instead (issue #112).
-  const canManageBridge = isDesktop && runtime.shell?.patchable !== false && runtime.bridge.present === true
-    && runtime.bridge.state !== "absent" && runtime.bridge.state !== "unsupported-layout"
+  const canManageBridge = isDesktop && runtime.shell?.patchable !== false
+    && (runningTauri || runtime.bridge.present === true && runtime.bridge.state !== "absent" && runtime.bridge.state !== "unsupported-layout")
   const unsupportedLayout = runtime.bridge.state === "unsupported-layout"
   const extensionUnsupported = runtime.bridge.code === "DESKTOP_MAIN_EXTENSION_UNSUPPORTED"
   const bridgeButtonBusy = bridgeBusy !== null || bridgeActive
@@ -522,7 +525,7 @@ function Readiness({ channel, experimental = false } = {}) {
       h("span", { key: "title" }, t("readiness.title")),
       h("span", { key: "state", role: "status", style: { ...styles.badge, ...tone } }, stateLabel),
     ]),
-    experimental && isDesktop && isSystemCarrier && runtime.extension ? h("div", { key: "extension" }, [
+    showExtensionSetup && runtime.extension ? h("div", { key: "extension" }, [
       resolvedCarrier !== 'extension' && extensionDisconnected ? h('p', { key: 'fallback-hint', role: 'status', style: styles.hint }, t('extension.notConnected')) : null,
       h("p", { key: "profile", role: "status", style: styles.hint }, [runtime.extension.browser, runtime.extension.profile, runtime.extension.connectionId, runtime.extension.state].filter(Boolean).join(" · ")),
       h("p", { key: "quiet", style: styles.hint }, t("extension.quiet")),
@@ -537,8 +540,8 @@ function Readiness({ channel, experimental = false } = {}) {
         h("button", { key: "reinstall", type: "button", style: bridgeButtonStyle, disabled: controlsBusy || preparing, "aria-busy": bridgeButtonBusy ? "true" : undefined, onClick: () => bridgeAction("reinstall") }, t(bridgeRetryable ? "readiness.bridge.retry" : "readiness.bridge.reinstall")),
         // The only way out when the desktop integration itself is the problem: revert and stop,
         // instead of reinstall-and-repatch (#126). Kept next to reinstall so the row stays honest.
-        h("button", { key: "uninstall", type: "button", style: bridgeButtonStyle, disabled: controlsBusy || preparing, onClick: () => bridgeAction("uninstall") }, t("readiness.bridge.uninstall")),
-        experimental ? extensionButton : null,
+        runningTauri ? null : h("button", { key: "uninstall", type: "button", style: bridgeButtonStyle, disabled: controlsBusy || preparing, onClick: () => bridgeAction("uninstall") }, t("readiness.bridge.uninstall")),
+        showExtensionSetup ? extensionButton : null,
       ]),
       h("p", { key: "hint", role: bridgeBusy !== null || bridgeActive ? "status" : undefined, style: styles.hint }, t(bridgeBusy !== null ? "readiness.bridge.working" : bridgeActive ? "readiness.bridge.progressHint" : "readiness.bridge.maintenanceHint")),
     ]) : null,
@@ -546,7 +549,7 @@ function Readiness({ channel, experimental = false } = {}) {
       h("p", { key: "use-browser", style: styles.hint }, t("readiness.shell.thirdParty.useBrowser").replaceAll("{browser}", shellBrowserName)),
       h("p", { key: "official", style: styles.hint }, t("readiness.shell.thirdParty.official")),
     ]) : null,
-    experimental && isDesktop && isSystemCarrier && !canManageBridge ? extensionButton : null,
+    showExtensionSetup && !canManageBridge ? extensionButton : null,
     // Host patch gets its own row, and only when a patch spec matches this Desktop build. A
     // third-party shell or an unsupported version has no patchable target, so the row is absent
     // rather than a dead "unsupported" line.
@@ -554,7 +557,7 @@ function Readiness({ channel, experimental = false } = {}) {
       h("span", { key: "title" }, t("readiness.hostPatch")),
       h("span", { key: "state", role: "status", style: styles.hint }, t(runtime.shell?.hostPatch?.status === "applied" ? "readiness.hostPatch.applied" : "readiness.hostPatch.absent")),
     ]) : null,
-    experimental && extensionMessage ? h('p', { key: 'extension-message', role: 'status', style: styles.hint }, extensionMessage) : null,
+    showExtensionSetup && extensionMessage ? h('p', { key: 'extension-message', role: 'status', style: styles.hint }, extensionMessage) : null,
     h('p', { key: 'active-carrier', role: 'status', style: styles.hint }, [runtime.resolvedCarrier, runtime.controlledProfile, runtime.fallbackReason, runtime.extension?.registration?.detail].filter(Boolean).join(' · ')),
     // A failed native-host registration is not the user's fault and not a raw command dump: on
     // Windows it is usually EPERM (the registry write needs elevation). Say what it means and

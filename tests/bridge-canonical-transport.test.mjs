@@ -73,6 +73,8 @@ test('registered tools retain canonical identity through runtime, provider, host
   writeFileSync(join(directory, 'native-guests.mjs'), readFileSync(new URL('../desktop-bridge/native-guests.mjs', import.meta.url)))
 writeFileSync(join(directory, 'download-commit.mjs'), readFileSync(new URL('../desktop-bridge/download-commit.mjs', import.meta.url)))
 writeFileSync(join(directory, 'download-electron-network.mjs'), readFileSync(new URL('../desktop-bridge/download-electron-network.mjs', import.meta.url)))
+writeFileSync(join(directory, 'webview-autofill.mjs'), readFileSync(new URL('../desktop-bridge/webview-autofill.mjs', import.meta.url)))
+writeFileSync(join(directory, 'autofill-inpage-source.mjs'), readFileSync(new URL('../desktop-bridge/autofill-inpage-source.mjs', import.meta.url)))
   const bridge = await import(pathToFileURL(join(directory, 'bridge.mjs')))
   const server = bridge.start()
   t.after(() => bridge.stop())
@@ -100,9 +102,14 @@ writeFileSync(join(directory, 'download-electron-network.mjs'), readFileSync(new
   const tools = new Map()
   apply({ tools: { register: tool => tools.set(tool.name, tool) }, systemPrompt: { section() {} }, effect() {},
     get: name => name === 'browser' ? runtime : undefined }, { surface: 'tools' })
-  const run = async (name, args = {}, owner = 'session-a') => JSON.parse(JSON.stringify(await tools.get(`dsh_browser_${name}`).execute(
-    JSON.parse(JSON.stringify(args)), { signal: new AbortController().signal, agent: { id: owner } },
-  )))
+  const run = async (name, args = {}, owner = 'session-a') => {
+    const consolidated = { list_tabs: ['tabs', { action: 'list' }], switch_tab: ['tabs', { action: 'switch' }], close_tab: ['tabs', { action: 'close' }] }[name]
+    const toolName = consolidated?.[0] ?? name
+    const toolArgs = consolidated === undefined ? args : { ...args, ...consolidated[1] }
+    return JSON.parse(JSON.stringify(await tools.get(`dsh_browser_${toolName}`).execute(
+      JSON.parse(JSON.stringify(toolArgs)), { signal: new AbortController().signal, agent: { id: owner } },
+    )))
+  }
   const endpoint = JSON.parse(readFileSync(join(directory, 'dsh-builtin-browser-bridge.json'), 'utf8'))
   const wire = new BridgeConnection(endpoint)
   t.after(async () => {
@@ -137,7 +144,8 @@ writeFileSync(join(directory, 'download-electron-network.mjs'), readFileSync(new
   assert.deepEqual((await run('session')).tabs, (await run('list_tabs')).tabs)
   await run('open', { url: 'https://page4.example/' }, 'session-b')
   await assert.rejects(run('switch_tab', { tabId: id }, 'session-b'), /owner\/session/)
-  const bad = ['', '3', 'page:3', 'dsh-tab:v1:%', 'dsh-tab:v1:' + encodeURIComponent(JSON.stringify(Object.values(readTabHandle(id)), null, 1))]
+  await assert.rejects(run('switch_tab', { tabId: '' }), /requires tabId/)
+  const bad = ['3', 'page:3', 'dsh-tab:v1:%', 'dsh-tab:v1:' + encodeURIComponent(JSON.stringify(Object.values(readTabHandle(id)), null, 1))]
   for (const tabId of bad) {
     await assert.rejects(run('switch_tab', { tabId }), /invalid|noncanonical/)
     assert.equal((await wire.call({ op: 'cdp', handle: tabId, method: 'Runtime.evaluate' })).code, 'BROWSER_HANDLE_INVALID')

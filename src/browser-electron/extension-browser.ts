@@ -185,7 +185,9 @@ export class ExtensionBrowserViewHost implements ElectronBrowserViewHost {
         if (arrived !== undefined) return arrived
       }
       try {
-        return await this.client.request({ kind: 'cdp', scope, view: identity, lease: lease.lease, method, params }) as Record<string, unknown>
+        return await this.client.request({ kind: 'cdp', scope, view: identity, lease: lease.lease, method, params,
+          ...options?.sessionId !== undefined ? { sessionId: options.sessionId } : {},
+        }) as Record<string, unknown>
       } catch (error) {
         // The phone-side service worker may have been restarted (mobile MV3 suspends idle workers),
         // losing its lease table; reacquire a lease for the remembered tabId and retry once.
@@ -194,7 +196,9 @@ export class ExtensionBrowserViewHost implements ElectronBrowserViewHost {
         view.lease = undefined
         view.pending = undefined
         const reacquired = await this.acquire(view, { kind: 'attach', tabId })
-        return await this.client.request({ kind: 'cdp', scope, view: identity, lease: reacquired.lease, method, params }) as Record<string, unknown>
+        return await this.client.request({ kind: 'cdp', scope, view: identity, lease: reacquired.lease, method, params,
+          ...options?.sessionId !== undefined ? { sessionId: options.sessionId } : {},
+        }) as Record<string, unknown>
       }
     }, capture: async options => {
       // Mobile Edge hangs on CDP `Page.captureScreenshot`, so this carrier takes the phone's own

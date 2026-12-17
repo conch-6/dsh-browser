@@ -32,10 +32,9 @@ async function mount(browser) {
 }
 
 test('a successful open records one trace with owner, session, carrier, policy, feature and after epoch', async () => {
-  let epoch = 0
   const browser = {
     open: async () => 'browser:receipt-open',
-    pageEpoch: async () => ({ frameId: 'frame-a', loaderId: `loader-${++epoch}`, url: 'https://fixture.test/page' }),
+    pageEpoch: async () => ({ frameId: 'frame-a', loaderId: 'loader-1', url: 'https://fixture.test/page' }),
   }
   const { run } = await mount(browser)
   await run('open', { url: 'https://fixture.test/page', surface: 'builtin' })
@@ -84,8 +83,8 @@ test('a refused invocation still records the same trace outcome and never stores
   const { run } = await mount(browser)
   await run('open', { url: 'https://fixture.test/page', surface: 'builtin' })
   browserInvocations.clear()
-  await assert.rejects(run('type', { text: secret }), error => error.code === 'BROWSER_PROVIDER_FAILED')
-  const receipt = browserInvocations.list().find(entry => entry.tool === 'dsh_browser_type')
+  await assert.rejects(run('input', { value: secret }), error => error.code === 'BROWSER_PROVIDER_FAILED')
+  const receipt = browserInvocations.list().find(entry => entry.tool === 'dsh_browser_input')
   assert.ok(receipt)
   assert.equal(receipt.outcome, 'error')
   assert.equal(receipt.errorCode, 'BROWSER_PROVIDER_FAILED')

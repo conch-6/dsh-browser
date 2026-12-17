@@ -6,115 +6,29 @@ import { annotationLines, clearAnnotations, drawAnnotations, type ScreenshotAnno
 import type { ImageBlock } from '@deepseek-ai/dsh-llm'
 import { SCREENSHOT_MAX_WIDTH, SCREENSHOT_MAX_HEIGHT, screenshotDimension, screenshotBytes, screenshotVisionEnabled, saveScreenshotImage } from './screenshot-image.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { CHALLENGE_SCHEMA, challengeBanner, reportChallenge, type ChallengeReport } from './block-recovery.ts'
+import { CHALLENGE_SCHEMA, challengeBanner, reportChallenge } from './block-recovery.ts'
+import { formatA11y, formatSnapshot, snapshotDiffReport, type SnapshotRow } from './observation-format.ts'
+import type { BrowserOmittedRegion } from '../browser/types.ts'
+
+// The output schema infers plain mutable rows with `position` as a string; the provider's
+// readonly typed regions are the same data in a stricter shape. Project once here.
+function projectOmittedRegions(regions: readonly BrowserOmittedRegion[]): { region: string; count: number; position?: string }[] {
+  return regions.map(entry => ({ region: entry.region, count: entry.count, ...entry.position !== undefined ? { position: entry.position as string } : {} }))
+}
 import { NODE_ITEM_SCHEMA, projectElement, projectNode } from './element-fields.ts'
 import { assertCapability } from '../browser/types.ts'
 import { assertAllowed, agentOf, taskKey, ensureSession, carrierCapabilities, type ToolScope, type ToolDefinition } from './state.ts'
-import { installProbe, probe, pageOperationValue, type ProbeRow } from './probe-client.ts'
+import { installProbe, probe, type ProbeRow } from './probe-client.ts'
 import { rememberObservationRefs, resolveTargetRef } from './refs.ts'
 import { codedError } from './errors.ts'
 import { workspaceFor } from './tools-web-fetch.ts'
 import { regexMatchesBounded } from './safe-regex.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { escalateHumanChallenge } from './challenge-escalation.ts'
+import { semanticFind } from './tools-find-semantic.ts'
 import type { JsonValue } from './download-handoff.ts'
-/**
- * Format a snapshot element list for the model.
- *
- * Coordinates are opt-in. They are only meaningful to a caller that intends to
- * click a pixel position, which means a vision pass; for the far more common case
- * of locating an element by role/label and passing a semantic target, they are the
- * bulkiest and least useful part of every line. Omitting them keeps the listing
- * readable — which is exactly what a model without image input has to work from.
- * @param snapshot - the snapshot payload.
- * @param options - `coords: true` to include each element's viewport position.
- */
-export function formatSnapshot(snapshot: {
-  url: string
-  title?: string
-  elements: readonly { ref: number; kind: string; label: string; x: number; y: number; frame?: boolean; selector?: string }[]
-  truncated?: boolean
-  challenge?: ChallengeReport
-  blank?: boolean
-  note?: string
-  canvas?: boolean
-}, options: { coords?: boolean } = {}): string {
-  const showCoords = options.coords === true
-  const lines = snapshot.elements.map(el => `[${el.ref}] ${el.kind}: ${el.label}${el.selector !== undefined && el.selector !== '' ? ` {${el.selector}}` : ''}${el.frame === true ? ' (iframe)' : ''}${showCoords ? ` (${el.x},${el.y})` : ''}`)
-  const header = `URL: ${snapshot.url}${snapshot.title !== undefined ? `\nTitle: ${snapshot.title}` : ''}`
-  // A blank page, a canvas page and a page with nothing interactive are three different facts; the old
-  // wording reported all of them as "no interactive elements found". Each now says what it is and what to do next.
-  const inventory = lines.length > 0 ? lines.join('\n') : '(no interactive elements found)'
-  const body = snapshot.blank === true
-    ? `BLANK PAGE: ${snapshot.note ?? 'nothing has been opened in this browser'}. `
-      + 'Do not drive this page — open a URL first (`dsh_browser_open`).'
-    : snapshot.canvas === true
-      ? `CANVAS PAGE: ${snapshot.note ?? 'this page draws its interface on a canvas'}. `
-        + 'The canvas itself needs `dsh_browser_screenshot` and coordinate clicks; any DOM controls outside it remain listed below.\n'
-        + inventory
-      : inventory
-  const tail = snapshot.truncated === true ? '\n(snapshot truncated)' : ''
-  const banner = challengeBanner(snapshot.challenge)
-  return `${header}\n\n${body}${tail}${banner}`
-}
-interface SnapshotRow {
-  readonly ref: number
-  readonly kind: string
-  readonly label: string
-  readonly x: number
-  readonly y: number
-  readonly frame?: boolean
-  readonly selector?: string
-}
-function snapshotIdentity(rows: readonly SnapshotRow[]): Map<string, SnapshotRow> {
-  const seen = new Map<string, number>()
-  const keyed = new Map<string, SnapshotRow>()
-  for (const row of rows) {
-    const base = row.selector !== undefined && row.selector !== ''
-      ? `selector\0${row.selector}\0${row.frame === true ? 'frame' : 'top'}`
-      : `label\0${row.kind}\0${row.label}\0${row.frame === true ? 'frame' : 'top'}`
-    const occurrence = (seen.get(base) ?? 0) + 1
-    seen.set(base, occurrence)
-    keyed.set(`${base}\0${occurrence}`, row)
-  }
-  return keyed
-}
-function snapshotRowLine(row: SnapshotRow, prefix: string, coords = false): string {
-  return `${prefix} [${row.ref}] ${row.kind}: ${row.label}${row.selector !== undefined && row.selector !== '' ? ` {${row.selector}}` : ''}${row.frame === true ? ' (iframe)' : ''}${coords ? ` (${row.x},${row.y})` : ''}`
-}
-/**
- * Compact delta between two projected snapshots. Element refs remain fresh in `added`/`changed`;
- * removed rows keep their old labels only because their refs no longer address anything.
- */
-export function snapshotDiffReport(previous: { url: string; title?: string; elements: readonly SnapshotRow[] }, current: { url: string; title?: string; elements: readonly SnapshotRow[] }, options: { coords?: boolean } = {}): string {
-  const before = snapshotIdentity(previous.elements)
-  const after = snapshotIdentity(current.elements)
-  const added: SnapshotRow[] = []
-  const removed: SnapshotRow[] = []
-  const changed: Array<{ before: SnapshotRow; after: SnapshotRow }> = []
-  for (const [key, row] of after) {
-    const old = before.get(key)
-    if (old === undefined) added.push(row)
-    else if (old.kind !== row.kind || old.label !== row.label || old.frame !== row.frame || (options.coords === true && (old.x !== row.x || old.y !== row.y))) changed.push({ before: old, after: row })
-  }
-  for (const [key, row] of before) if (!after.has(key)) removed.push(row)
-  const lines = [`URL: ${current.url}${current.title !== undefined ? `\nTitle: ${current.title}` : ''}`]
-  if (previous.url !== current.url) lines.push(`navigated: ${previous.url} -> ${current.url}`)
-  const semanticChanged = changed.filter(({ before, after }) => before.kind !== after.kind || before.label !== after.label || before.frame !== after.frame)
-  const movedOnly = changed.filter(pair => !semanticChanged.includes(pair))
-  const changeLines = [
-    ...added.map(row => snapshotRowLine(row, '+', options.coords === true)),
-    ...removed.map(row => `- ${row.kind}: ${row.label}${row.selector !== undefined && row.selector !== '' ? ` {${row.selector}}` : ''}${row.frame === true ? ' (iframe)' : ''}`),
-    ...semanticChanged.map(({ before, after }) => `${snapshotRowLine(after, '~', options.coords === true)} (was ${before.kind}: ${before.label}${options.coords === true ? ` at ${before.x},${before.y}` : ''})`),
-    ...movedOnly.map(({ before, after }) => `${snapshotRowLine(after, '~', true)} (moved from ${before.x},${before.y})`),
-  ]
-  const limit = 60
-  lines.push('', changeLines.length === 0 ? '(no interactive element changes)' : changeLines.slice(0, limit).join('\n'))
-  if (changeLines.length > limit) lines.push(`(diff truncated: ${changeLines.length - limit} more changes; use a full snapshot before relying on omitted rows)`)
-  return lines.join('\n')
-}
 /**
  * Define this module's tools for one apply.
  * @param scope - the apply's context, settings and per-apply state.
@@ -181,27 +95,13 @@ function artifactDecision(output: unknown, renderedLength: number): boolean {
 function artifactNote(value: { artifactPath?: unknown; artifactBytes?: unknown; omittedElements?: unknown; omittedNodes?: unknown }): string {
   if (typeof value.artifactPath !== 'string') return ''
   const omitted = Number(value.omittedElements ?? value.omittedNodes ?? 0)
-  return `\n(full observation artifact: ${value.artifactPath}, ${String(value.artifactBytes ?? 0)} bytes${omitted > 0 ? `; ${omitted} rows omitted inline` : ''}; read windows with dsh_browser_read_artifact)`
+  return `\n(full observation artifact: ${value.artifactPath}, ${String(value.artifactBytes ?? 0)} bytes${omitted > 0 ? `; ${omitted} rows omitted inline` : ''}; read with host file tools)`
 }
 
 function formatFindHits(hits: Array<{ ref?: unknown; role?: unknown; name?: unknown; context?: unknown; x?: unknown; y?: unknown }>, truncated: boolean): string {
   return [`${hits.length} accessibility hit(s):`, ...hits.map(hit => `  [${String(hit.ref ?? 0)}] ${String(hit.role ?? 'node')} "${String(hit.name ?? '')}" — ${String(hit.context ?? '')} @ ${String(hit.x)},${String(hit.y)}`)].join('\n') + (truncated ? '\n(truncated; use selector/maxResults or narrow the search)' : '')
 }
 
-function formatA11y(value: { url: string; title?: string; truncated?: boolean; nodes: readonly { ref: number; role: string; name: string; value?: string | null; states: string[]; depth: number; tag: string; x: number; y: number; frame?: boolean; selector?: string }[] }, options: { coords?: boolean } = {}): string {
-  const showCoords = options.coords === true
-  const lines = value.nodes.map(n => {
-    const valuePart = n.value !== undefined && n.value !== null ? ` value="${String(n.value).slice(0, 60)}"` : ''
-    const indent = ' '.repeat(Math.max(0, Math.min(8, Number(n.depth) || 0)))
-    const coordsPart = showCoords ? ` (${n.x},${n.y})` : ''
-    const notableStates = Array.isArray(n.states) ? n.states.filter(state => state !== 'enabled') : []
-    const statePart = notableStates.length > 0 ? ` states=[${notableStates.join(',')}]` : ''
-    const selectorPart = typeof n.selector === 'string' && n.selector !== '' ? ` {${n.selector}}` : ''
-    return `${indent}[${n.ref}] ${n.role} "${n.name}"${valuePart}${coordsPart}${statePart}${selectorPart}${n.frame === true ? ' (iframe)' : ''}`
-  })
-  const header = `URL: ${value.url}${value.title !== undefined ? `\nTitle: ${value.title}` : ''}`
-  return `${header}\n\n${lines.length > 0 ? lines.join('\n') : '(no accessible interactive nodes)'}${value.truncated === true ? '\n(truncated)' : ''}`
-}
 
 export function observationTools(scope: ToolScope): ToolDefinition[] {
   const { ctx, state, timeoutMs } = scope
@@ -217,6 +117,8 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
       selector: { type: 'string', description: 'CSS selector limiting the snapshot to matching region(s), including open shadow roots and same-origin frames.' },
       ref: { type: 'json', description: 'Snapshot/a11y ref limiting the snapshot to that element subtree when it has selector evidence; mutually exclusive with selector.' },
       depth: { type: 'number', description: 'Maximum DOM depth below the scoped root. Use with selector/ref for a bounded region read.' },
+      viewportOnly: { type: 'boolean', description: 'Return only elements intersecting the current viewport (default false).' },
+      selectors: { type: 'boolean', description: 'Print positional selector chains inline. Off by default: selectors stay available for actions either way, and printing them costs 80-150 characters per row.' },
     },
     output: {
       schema: {
@@ -226,6 +128,7 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
           url: { type: 'string', required: true },
           title: { type: 'string' },
           truncated: { type: 'boolean' },
+          omittedRegions: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { region: { type: 'string', required: true }, count: { type: 'number', required: true }, position: { type: 'string' } } } },
           elements: {
             type: 'array',
             required: true,
@@ -256,7 +159,7 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
           omittedElements: { type: 'number' },
         },
       },
-      render: (args, value) => [{ type: 'text', text: `${typeof value.diff === 'string' ? `${value.diff}${challengeBanner(value.challenge)}` : formatSnapshot(value, { coords: args.coords === true })}${artifactNote(value)}` }],
+      render: (args, value) => [{ type: 'text', text: `${typeof value.diff === 'string' ? `${value.diff}${challengeBanner(value.challenge)}` : formatSnapshot(value, { coords: args.coords === true, selectors: args.selectors === true })}${artifactNote(value)}` }],
     },
     timeoutMs,
     isConcurrencySafe: () => true,
@@ -281,6 +184,7 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
         ...selector !== undefined ? { selector } : {},
         ...scopeRootIndex !== undefined ? { rootIndex: scopeRootIndex } : {},
         ...typeof args.depth === 'number' ? { depth: args.depth } : {},
+        ...args.viewportOnly === true ? { viewportOnly: true } : {},
       }, exec.signal)
       const epoch = browser.pageEpoch === undefined ? undefined : await browser.pageEpoch(session, exec.signal).catch(() => undefined)
       await escalateHumanChallenge(browser, state, key, snapshot.challenge)
@@ -303,7 +207,7 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
       const previous = state.snapshotBaselines.get(baselineKey) as { url: string; title?: string; elements: readonly SnapshotRow[]; humanGeneration?: number } | undefined
       let diff: string | undefined
       if (args.diff === true && previous !== undefined) {
-        diff = snapshotDiffReport(previous, projected, { coords: args.coords === true })
+        diff = snapshotDiffReport(previous, projected, { coords: args.coords === true, selectors: args.selectors === true })
         if (previous.humanGeneration !== undefined && humanGeneration !== undefined && previous.humanGeneration !== humanGeneration) diff += '\n(human input observed since the previous snapshot; verify the current state before acting on unchanged elements)'
       }
       if (!state.snapshotBaselines.has(baselineKey) && state.snapshotBaselines.size >= 64) {
@@ -315,12 +219,13 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
       const displayed = {
         ...projected,
         truncated: snapshot.truncated,
+        ...snapshot.omittedRegions !== undefined ? { omittedRegions: projectOmittedRegions(snapshot.omittedRegions) } : {},
         ...snapshot.blank !== undefined ? { blank: snapshot.blank } : {},
         ...snapshot.note !== undefined ? { note: snapshot.note } : {},
         ...snapshot.canvas !== undefined ? { canvas: snapshot.canvas } : {},
         ...challenge !== undefined ? { challenge } : {},
       }
-      const fullText = formatSnapshot(displayed, { coords: args.coords === true })
+      const fullText = formatSnapshot(displayed, { coords: args.coords === true, selectors: args.selectors === true })
       const rendered = diff !== undefined ? `${diff}${challengeBanner(challenge)}` : fullText
       const artifact = artifactDecision(args.output, rendered.length) ? await writeObservationArtifact(ctx, exec, 'snapshot', rendered) : undefined
       const inlineElements = artifact === undefined ? projected.elements : projected.elements.slice(0, OBSERVATION_INLINE_ROWS)
@@ -332,7 +237,7 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
       }
       const inlineText = diff !== undefined
         ? `${rendered}${artifactNote(inlineValue)}`
-        : `${formatSnapshot(inlineValue, { coords: args.coords === true })}${artifactNote(inlineValue)}`
+        : `${formatSnapshot(inlineValue, { coords: args.coords === true, selectors: args.selectors === true })}${artifactNote(inlineValue)}`
       snapshotCost(state, key, inlineText, fullText, diff !== undefined)
       return inlineValue
     },
@@ -349,6 +254,8 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
       ref: { type: 'json', description: 'Snapshot/a11y ref limiting the tree to that element subtree when it has selector evidence; mutually exclusive with selector.' },
       coords: { type: 'boolean', description: 'Include each element\'s viewport coordinates. Off by default: a ref or role target needs no coordinates, and they are pure noise unless a vision pass is going to click a pixel position.' },
       output: { type: 'string', enum: ['inline', 'artifact', 'auto'], description: 'inline prints nodes; artifact writes the full rendered tree inside the task workspace; auto does that when the rendered tree is large (default auto).' },
+      viewportOnly: { type: 'boolean', description: 'Return only nodes intersecting the current viewport (default false).' },
+      selectors: { type: 'boolean', description: 'Print positional selector chains inline. Off by default: selectors stay available for actions either way, and printing them costs 80-150 characters per row.' },
     },
     output: {
       schema: {
@@ -360,6 +267,7 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
           count: { type: 'number', required: true },
           total: { type: 'number' },
           truncated: { type: 'boolean' },
+          omittedRegions: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { region: { type: 'string', required: true }, count: { type: 'number', required: true }, position: { type: 'string' } } } },
           artifactPath: { type: 'string' },
           artifactSha256: { type: 'string' },
           artifactBytes: { type: 'number' },
@@ -372,7 +280,7 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
           },
         },
       },
-      render: (args, value) => [{ type: 'text', text: `${formatA11y(value as never, { coords: args.coords === true })}${artifactNote(value)}` }],
+      render: (args, value) => [{ type: 'text', text: `${formatA11y(value as never, { coords: args.coords === true, selectors: args.selectors === true })}${artifactNote(value)}` }],
     },
     timeoutMs,
     isConcurrencySafe: () => true,
@@ -397,10 +305,11 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
         ...selector !== undefined ? { selector } : {},
         ...scopeRootIndex !== undefined ? { rootIndex: scopeRootIndex } : {},
         ...typeof args.depth === 'number' ? { depth: args.depth } : {},
+        ...args.viewportOnly === true ? { viewportOnly: true } : {},
       }, exec.signal)
       const projectedNodes = result.nodes.map(n => projectNode(n)) as never
       rememberObservationRefs(state, taskKey(exec), session, result.url, 'a11y', result.nodes, epoch, undefined, result.mutationGeneration)
-      const rendered = formatA11y({ url: result.url, ...result.title !== undefined ? { title: result.title } : {}, truncated: result.truncated, nodes: projectedNodes as never }, { coords: args.coords === true })
+      const rendered = formatA11y({ url: result.url, ...result.title !== undefined ? { title: result.title } : {}, truncated: result.truncated, ...result.omittedRegions !== undefined ? { omittedRegions: projectOmittedRegions(result.omittedRegions) } : {}, nodes: projectedNodes as never }, { coords: args.coords === true, selectors: args.selectors === true })
       const artifact = artifactDecision(args.output, rendered.length) ? await writeObservationArtifact(ctx, exec, 'a11y', rendered) : undefined
       const nodes = artifact === undefined ? projectedNodes : (projectedNodes as unknown[]).slice(0, OBSERVATION_INLINE_ROWS) as never
       return {
@@ -420,6 +329,7 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
         // interface, optional in the inferred schema). The assertion bridges that last gap; the
         // test that walks every registered tool is what checks the agreement for real.
         nodes,
+        ...result.omittedRegions !== undefined ? { omittedRegions: projectOmittedRegions(result.omittedRegions) } : {},
         ...artifact !== undefined ? { ...artifact, omittedNodes: Math.max(0, result.nodes.length - (nodes as unknown[]).length) } : {},
       }
     },
@@ -515,6 +425,18 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
       required: { type: 'array', items: { type: 'string' }, description: 'Field names that must be present and non-empty in every extracted item.' },
       validate: { type: 'object', additionalProperties: true, description: 'Optional field type expectations: field -> string, number, boolean, or url. Validation reports coverage and the first errors without discarding partial extraction.' },
       output: { type: 'string', enum: ['inline', 'artifact', 'auto'], description: 'inline prints extracted items; artifact writes full extracted JSON inside the task workspace with only leading items inline; auto artifacts large extractions (default auto).' },
+      scrollCollect: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Virtualized / infinite-scroll collection: extract the mounted slice, scroll ~80% of the container/viewport, deduplicate items, and repeat until maxItems, maxScrolls, or the list end. Use for virtualized feeds and tables where only part of the list is mounted in the DOM. Unlike a plain scrape this SCROLLS the page, so it is a visible mutation and never runs concurrently with other actions.',
+        properties: {
+          maxItems: { type: 'number', description: 'Stop after this many unique items (default unlimited, cap 5000).' },
+          maxScrolls: { type: 'number', description: 'Stop after this many scroll steps (default 40).' },
+          container: { type: 'string', description: 'CSS selector of the scrollable container; default the document/window.' },
+          dedupeBy: { type: 'json', description: 'Field name or array of field names identifying an item for deduplication; default the canonical JSON of all extracted fields.' },
+          settleMs: { type: 'number', description: 'Settle wait after each scroll for virtualizer/network hydration in ms (default 250).' },
+        },
+      },
     },
     output: {
       schema: {
@@ -533,6 +455,9 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
           artifactSha256: { type: 'string' },
           artifactBytes: { type: 'number' },
           omittedItems: { type: 'number' },
+          scrollsPerformed: { type: 'number' },
+          reachedEnd: { type: 'boolean' },
+          deduplicatedCount: { type: 'number' },
         },
       },
       render: (_args, value) => [{
@@ -540,23 +465,35 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
         // Compact, unlike the pretty-printed form this used to emit: two-space indentation
         // carries no information a model can use and cost 13.7% of a measured 39,559-character
         // result. The count leads so the caller can tell a short list from a capped one.
-        text: `${value.count} item(s)${typeof value.total === 'number' && value.total !== value.count ? ` of ${value.total}` : ''}:\n${JSON.stringify(value.items)}${typeof value.omittedItems === 'number' && value.omittedItems > 0 ? `\n(${value.omittedItems} item(s) omitted inline)` : ''}${typeof value.artifactPath === 'string' ? `\n(full extraction artifact: ${value.artifactPath}, ${String(value.artifactBytes ?? 0)} bytes; read windows with dsh_browser_read_artifact)` : ''}${value.validation !== undefined ? `\nvalidation: ${(value.validation as { complete?: boolean }).complete === true ? 'complete' : 'incomplete'} ${JSON.stringify((value.validation as { coverage?: unknown }).coverage)}${JSON.stringify((value.validation as { errors?: unknown[] }).errors ?? [])}` : ''}`,
+        text: `${value.count} item(s)${typeof value.total === 'number' && value.total !== value.count ? ` of ${value.total}` : ''}${typeof value.scrollsPerformed === 'number' ? ` collected over ${value.scrollsPerformed} scroll(s)${value.reachedEnd === true ? ' (list end reached)' : ''}, ${String(value.deduplicatedCount ?? 0)} duplicate(s) dropped` : ''}:\n${JSON.stringify(value.items)}${typeof value.omittedItems === 'number' && value.omittedItems > 0 ? `\n(${value.omittedItems} item(s) omitted inline)` : ''}${typeof value.artifactPath === 'string' ? `\n(full extraction artifact: ${value.artifactPath}, ${String(value.artifactBytes ?? 0)} bytes; read with host file tools)` : ''}${value.validation !== undefined ? `\nvalidation: ${(value.validation as { complete?: boolean }).complete === true ? 'complete' : 'incomplete'} ${JSON.stringify((value.validation as { coverage?: unknown }).coverage)}${JSON.stringify((value.validation as { errors?: unknown[] }).errors ?? [])}` : ''}`,
       }],
     },
     timeoutMs,
-    isConcurrencySafe: () => true,
+    isConcurrencySafe: args => (args as { scrollCollect?: unknown }).scrollCollect === undefined,
     async execute(args, exec) {
       assertAllowed(state, 'dsh_browser_scrape', taskKey(exec))
       const browser = ctx.get('browser')
       if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
       const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
       const fields = (args.fields ?? {}) as Record<string, string>
+      const scrollCollect = args.scrollCollect as { maxItems?: unknown; maxScrolls?: unknown; container?: unknown; dedupeBy?: unknown; settleMs?: unknown } | undefined
+      if (scrollCollect !== undefined) {
+        if (typeof scrollCollect !== 'object' || scrollCollect === null) throw new Error('dsh_browser_scrape: scrollCollect must be an object')
+        if (scrollCollect.dedupeBy !== undefined && typeof scrollCollect.dedupeBy !== 'string' && !(Array.isArray(scrollCollect.dedupeBy) && scrollCollect.dedupeBy.every(f => typeof f === 'string'))) throw new Error('dsh_browser_scrape: scrollCollect.dedupeBy must be a field name or an array of field names')
+      }
       const result = await browser.scrape(session, {
         item: args.item,
         fields: Object.entries(fields).map(([name, selector]) => ({ name, selector })),
         ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {},
         ...args.offset !== undefined ? { offset: args.offset } : {},
         ...args.limit !== undefined ? { limit: args.limit } : {},
+        ...scrollCollect !== undefined ? { scrollCollect: {
+          ...typeof scrollCollect.maxItems === 'number' ? { maxItems: scrollCollect.maxItems } : {},
+          ...typeof scrollCollect.maxScrolls === 'number' ? { maxScrolls: scrollCollect.maxScrolls } : {},
+          ...typeof scrollCollect.container === 'string' ? { container: scrollCollect.container } : {},
+          ...scrollCollect.dedupeBy !== undefined ? { dedupeBy: scrollCollect.dedupeBy as string | string[] } : {},
+          ...typeof scrollCollect.settleMs === 'number' ? { settleMs: scrollCollect.settleMs } : {},
+        } } : {},
       }, exec.signal)
       const items = result.items.map(it => ({ ...it })) as Record<string, unknown>[]
       const validation = validateScrapeItems(
@@ -567,63 +504,12 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
           return [name, rule as ScrapeValidationRule]
         })),
       )
-      const base = { count: result.count, total: result.total ?? result.count, items: items as never, ...validation !== undefined ? { validation: validation as never } : {} }
+      const base = { count: result.count, total: result.total ?? result.count, items: items as never, ...validation !== undefined ? { validation: validation as never } : {}, ...typeof result.scrollsPerformed === 'number' ? { scrollsPerformed: result.scrollsPerformed } : {}, ...typeof result.reachedEnd === 'boolean' ? { reachedEnd: result.reachedEnd } : {}, ...typeof result.deduplicatedCount === 'number' ? { deduplicatedCount: result.deduplicatedCount } : {} }
       const renderedItems = JSON.stringify(items)
       if (!artifactDecision(args.output, renderedItems.length)) return base
       const artifact = await writeObservationArtifact(ctx, exec, 'scrape', JSON.stringify({ count: result.count, total: result.total ?? result.count, items, validation }, null, 2))
       const inlineItems = items.slice(0, 20)
       return { ...base, items: inlineItems as never, ...artifact, omittedItems: Math.max(0, items.length - inlineItems.length) }
-    },
-  }))
-
-  tools.push(defineTool({
-    name: 'dsh_browser_read_artifact',
-    description: 'Read a window of a text artifact previously written inside this task workspace, using offsetChars/maxChars instead of loading the whole file. Use after snapshot/a11y/content/scrape/network/fetch returns an artifactPath when the inline preview was truncated. This is for text, markdown, JSON, HAR-like or captured body artifacts; it does not execute artifact contents.',
-    parameters: {
-      path: { type: 'string', required: true, description: 'Artifact path returned by a browser tool, absolute inside the task workspace or relative to it.' },
-      offsetChars: { type: 'number', description: '0-based character offset into the artifact (default 0).' },
-      maxChars: { type: 'number', description: 'Window size in characters (default 12000, max 50000).' },
-    },
-    output: {
-      schema: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          path: { type: 'string', required: true }, offsetChars: { type: 'number', required: true }, totalChars: { type: 'number', required: true },
-          content: { type: 'string', required: true }, truncated: { type: 'boolean', required: true }, nextOffsetChars: { type: 'number' },
-        },
-      },
-      render: (_args, value) => [{ type: 'text', text: `${String(value.content)}${value.truncated === true ? `
-(artifact window truncated at ${String(value.offsetChars)}+${String(value.content.length)} of ${String(value.totalChars)} chars; continue with offsetChars=${String(value.nextOffsetChars)})` : ''}` }],
-    },
-    timeoutMs,
-    isConcurrencySafe: () => true,
-    async execute(args, exec) {
-      assertAllowed(state, 'dsh_browser_read_artifact', taskKey(exec))
-      const workspaceInput = resolve(await workspaceFor(ctx, exec))
-      const workspace = await realpath(workspaceInput)
-      const raw = String(args.path ?? '')
-      if (raw === '') throw codedError('dsh_browser_read_artifact:invalid_path: path is empty', 'BROWSER_ARTIFACT_PATH_INVALID', 'invalid_path')
-      const resolved = resolve(raw.startsWith('/') ? raw : join(workspace, raw))
-      if (resolved !== workspace && !resolved.startsWith(workspace + sep) && resolved !== workspaceInput && !resolved.startsWith(workspaceInput + sep)) {
-        throw codedError('dsh_browser_read_artifact:path_outside_workspace: artifact path must stay inside the task workspace', 'BROWSER_ARTIFACT_PATH_OUTSIDE_WORKSPACE', 'path_outside_workspace')
-      }
-      const offset = Math.max(0, Math.floor(Number(args.offsetChars ?? 0)))
-      const limit = Math.max(200, Math.min(Math.floor(Number(args.maxChars ?? 12_000)), 50_000))
-      let realTarget = ''
-      try { realTarget = await realpath(resolved) } catch { realTarget = '' }
-      if (realTarget === '' || (realTarget !== workspace && !realTarget.startsWith(workspace + sep))) {
-        throw codedError('dsh_browser_read_artifact:path_outside_workspace: artifact path must stay inside the task workspace', 'BROWSER_ARTIFACT_PATH_OUTSIDE_WORKSPACE', 'path_outside_workspace')
-      }
-      let text = ''
-      try { text = await readFile(realTarget, 'utf8') } catch (error) {
-        throw codedError(`dsh_browser_read_artifact:invalid_file: cannot read artifact (${error instanceof Error ? error.message : String(error)})`, 'BROWSER_ARTIFACT_READ_FAILED', 'invalid_file')
-      }
-      const content = text.slice(offset, offset + limit)
-      const next = offset + content.length
-      return {
-        path: resolved, offsetChars: offset, totalChars: text.length, content,
-        truncated: next < text.length, ...next < text.length ? { nextOffsetChars: next } : {},
-      }
     },
   }))
 
@@ -720,19 +606,26 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
 
   tools.push(defineTool({
     name: 'dsh_browser_find',
-    description: 'Search the current accessibility tree by text or regular expression and return matching nodes with refs, roles, names, states and nearby context. Use the returned refs directly as action targets; coordinates are only secondary visual evidence. Prefer this over reading a whole large a11y tree when the target text or pattern is already known.',
+    description: 'Find visible page elements or accessibility nodes. mode text/regex searches the accessibility tree and returns matching nodes with refs, roles, names, states and nearby context; mode semantic locates a visible control from a natural-language description with confidence and candidates. Use returned refs directly as action targets. Prefer this over reading a whole large a11y tree when the target text, pattern, or visual description is already known.',
     parameters: {
-      text: { type: 'string', description: 'Case-insensitive substring to find in accessible names/values. Pass exactly one of text or regex.' },
-      regex: { type: 'string', description: 'JavaScript regular-expression source matched case-insensitively against accessible names/values, for example "^zip|postal". Pass exactly one of text or regex.' },
-      maxResults: { type: 'number', description: 'Maximum matches (default 5, capped at 50).' },
+      mode: { type: 'string', enum: ['text', 'regex', 'semantic'], description: 'Lookup mode: accessibility text search (default), regex search, or semantic natural-language visible-control location.' },
+      text: { type: 'string', description: 'Case-insensitive substring to find in accessible names/values. In mode regex, this is the pattern source when no separate regex string is passed.' },
+      regex: { type: 'json', description: 'JavaScript regular-expression source matched case-insensitively against accessible names/values, for example "^zip|postal". Compatibility form regex:true treats text as the pattern.' },
+      description: { type: 'string', description: 'For mode semantic, a visible natural-language description of the control or text carrier to locate.' },
+      limit: { type: 'number', description: 'For mode semantic, maximum candidates to return (default 5, capped at 10).' },
+      maxResults: { type: 'number', description: 'Maximum text/regex matches (default 5, capped at 50).' },
       all: { type: 'boolean', description: 'Compatibility form: return up to 50 matches when maxResults is omitted.' },
       selector: { type: 'string', description: 'CSS selector limiting the search to matching region(s), useful on large pages.' },
       includeHidden: { type: 'boolean', description: 'Include hidden elements (default false).' },
       output: { type: 'string', enum: ['inline', 'artifact', 'auto'], description: 'inline prints hits; artifact writes the full rendered result inside the task workspace; auto does that when the rendered result is large (default auto).' },
     },
     output: {
-      schema: { type: 'object', additionalProperties: false, properties: { count: { type: 'number', required: true }, truncated: { type: 'boolean' }, hits: { type: 'array', items: { type: 'object', additionalProperties: true }, required: true }, artifactPath: { type: 'string' }, artifactSha256: { type: 'string' }, artifactBytes: { type: 'number' } } },
+      schema: { type: 'object', additionalProperties: false, properties: { count: { type: 'number', required: true }, truncated: { type: 'boolean' }, hits: { type: 'array', items: { type: 'object', additionalProperties: true }, required: true }, status: { type: 'string' }, confidence: { type: 'number' }, candidates: { type: 'array', items: { type: 'object', additionalProperties: true } }, evidence: { type: 'array', items: { type: 'string' } }, artifactPath: { type: 'string' }, artifactSha256: { type: 'string' }, artifactBytes: { type: 'number' } } },
       render: (_args, value) => {
+        if (typeof value.status === 'string') {
+          const candidates = (value.candidates ?? []) as Array<{ ref?: unknown; described?: unknown; targetText?: unknown; name?: unknown }>
+          return [{ type: 'text', text: `${String(value.status)} (${String(value.confidence ?? 0)}): ${candidates.map(candidate => `[${String(candidate.ref)}] ${String(candidate.described ?? candidate.targetText ?? candidate.name ?? '')}`).join('; ') || '0 candidate(s)'}` }]
+        }
         const hits = value.hits as Array<{ ref?: unknown; role?: unknown; name?: unknown; context?: unknown; x?: unknown; y?: unknown }>
         if (hits.length === 0) return [{ type: 'text', text: 'No accessibility-tree match. Broaden the text/regex or inspect dsh_browser_a11y.' + artifactNote(value) }]
         if (typeof value.artifactPath === 'string') return [{ type: 'text', text: `${hits.length} accessibility hit(s).` + artifactNote(value) }]
@@ -744,18 +637,33 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
     async execute(args, exec) {
       const browser = ctx.get('browser')
       if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
+      const semantic = args.mode === 'semantic' || (args.mode === undefined && typeof args.description === 'string' && args.description !== '')
+      if (semantic) return semanticFind(browser, state, args, exec)
       const hasText = typeof args.text === 'string' && args.text !== ''
-      const hasRegex = typeof args.regex === 'string' && args.regex !== ''
-      if (hasText === hasRegex) throw new Error('dsh_browser_find: pass exactly one of text or regex')
+      const regexText = typeof args.regex === 'string' && args.regex !== '' ? args.regex : undefined
+      const regexCompatibilityFlag = args.regex === true
       let matcher: ((value: string) => boolean) | undefined
       let regexSource: string | undefined
-      if (hasText) {
+      if (args.mode === 'text') {
+        if (regexText !== undefined || regexCompatibilityFlag || !hasText) throw new Error('dsh_browser_find: mode text needs text and does not take regex')
         const needle = String(args.text).toLowerCase()
         matcher = value => value.toLowerCase().includes(needle)
+      } else if (regexCompatibilityFlag) {
+        if (!hasText || regexText !== undefined) throw new Error('dsh_browser_find: regex:true compatibility needs text as the pattern and no separate regex source')
+        regexSource = String(args.text)
+      } else if (args.mode === 'regex') {
+        if (hasText && regexText !== undefined) throw new Error('dsh_browser_find: pass exactly one of text or regex')
+        if (!hasText && regexText === undefined) throw new Error('dsh_browser_find: mode regex needs a regex string, or text as the pattern')
+        regexSource = regexText ?? String(args.text)
+      } else if (regexText !== undefined) {
+        if (hasText) throw new Error('dsh_browser_find: pass exactly one of text or regex')
+        regexSource = regexText
       } else {
-        try { new RegExp(String(args.regex), 'i') } catch (error) { throw codedError(`dsh_browser_find:invalid_regex: ${error instanceof Error ? error.message : String(error)}`, 'BROWSER_FIND_INVALID_REGEX', 'invalid_regex') }
-        regexSource = String(args.regex)
+        if (!hasText) throw new Error('dsh_browser_find: pass exactly one of text or regex')
+        const needle = String(args.text).toLowerCase()
+        matcher = value => value.toLowerCase().includes(needle)
       }
+      if (regexSource !== undefined) try { new RegExp(regexSource, 'i') } catch (error) { throw codedError(`dsh_browser_find:invalid_regex: ${error instanceof Error ? error.message : String(error)}`, 'BROWSER_FIND_INVALID_REGEX', 'invalid_regex') }
       const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
       const epoch = browser.pageEpoch === undefined ? undefined : await browser.pageEpoch(session, exec.signal).catch(() => undefined)
       const requestedResults = Number(args.maxResults ?? (args.all === true ? 50 : 5))
@@ -895,39 +803,6 @@ export function observationTools(scope: ToolScope): ToolDefinition[] {
       const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
       await installProbe(browser, session, exec.signal)
       return await probe<{ status: string; codeFields: Record<string, JsonValue>[]; evidence: string[]; exactOrigin: string; providerButtons: Record<string, JsonValue>[]; usernameField?: JsonValue; passwordField?: JsonValue }>(browser, session, 'loginStatus', [], exec.signal)
-    },
-  }))
-  tools.push(defineTool({
-    name: 'dsh_browser_locate',
-    description: 'Read-only element location. Describe a visible control or text carrier in natural language; returns status, confidence, candidate refs and coordinates/descriptions without clicking or changing the page. Use it to evaluate whether a visual fallback is viable; ambiguous or not_visible means do not act.',
-    parameters: {
-      description: { type: 'string', required: true, description: 'Visible description of the element to locate.' },
-      limit: { type: 'number', description: 'Maximum candidates to return (default 5, capped at 10).' },
-    },
-    output: {
-      schema: { type: 'object', additionalProperties: false, properties: {
-        status: { type: 'string', required: true }, confidence: { type: 'number', required: true },
-        candidates: { type: 'array', items: { type: 'object', additionalProperties: true }, required: true },
-        evidence: { type: 'array', items: { type: 'string' }, required: true },
-      } },
-      render: (_args, value) => [{ type: 'text', text: `${String(value.status)} (${String(value.confidence)}): ${(value.candidates as Array<{ref?: unknown; described?: unknown}>).map(c => `[${String(c.ref)}] ${String(c.described ?? "")}`).join("; ") || "0 candidate(s)"}` }],
-    },
-    timeoutMs,
-    isConcurrencySafe: () => true,
-    async execute(args, exec) {
-      assertAllowed(state, 'dsh_browser_locate', taskKey(exec))
-      const browser = ctx.get('browser')
-      if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
-      const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-      await installProbe(browser, session, exec.signal)
-      const result = await probe<{ status?: string; confidence?: number; candidates?: ProbeRow[]; evidence?: unknown[] }>(browser, session, 'locate', [args.description, args.limit ?? 5], exec.signal)
-      const candidates = (result.candidates ?? []).map((candidate, index) => ({ ...candidate, ref: index + 1 }) as ProbeRow & { ref: number })
-      const epoch = browser.pageEpoch === undefined ? undefined : await browser.pageEpoch(session, exec.signal).catch(() => undefined)
-      let url = epoch?.url ?? ''
-      if (url === '') try { url = String(await pageOperationValue(browser, session, { operation: 'url' }, exec.signal)).replace(/^"|"$/g, '') } catch { url = '' }
-      const generation = url === '' ? undefined : await probe<{ mutationGeneration?: number }>(browser, session, 'summary', [], exec.signal).then(summary => Number.isFinite(Number(summary.mutationGeneration)) ? Number(summary.mutationGeneration) : undefined, () => undefined)
-      if (url !== '') rememberObservationRefs(state, taskKey(exec), session, url, 'snapshot', candidates.map(candidate => ({ ref: Number(candidate.ref), kind: 'control', label: String(candidate.targetText ?? ''), ...typeof candidate.selector === 'string' && candidate.selector !== '' ? { selector: candidate.selector } : {}, ...typeof candidate.rootIndex === 'number' && candidate.rootIndex > 0 ? { rootIndex: candidate.rootIndex } : {} })), epoch, undefined, generation)
-      return { status: String(result.status ?? 'not_visible'), confidence: Number(result.confidence ?? 0), candidates: candidates as never, evidence: (result.evidence ?? []) as string[] }
     },
   }))
   tools.push(defineTool({

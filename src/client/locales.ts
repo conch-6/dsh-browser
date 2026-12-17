@@ -20,6 +20,11 @@ export const zh = {
   'password.save': '保存密码',
   'password.notNow': '暂不',
   'password.saveFailed': '保存失败，请重试',
+  'password.updatePrompt': '更新 {origin} 的账号“{username}”已保存密码？',
+  'password.update': '更新密码',
+  'otpauth.offerPrompt': '为 {origin} 已保存的登录附加两步验证码？',
+  'otpauth.attach': '附加 2FA',
+  'otpauth.failed': '附加失败，请重试',
   'takeover.waiting': 'AI 正在等待你完成操作：{reason}',
   'takeover.done': '确认完成',
   'takeover.skip': '跳过',
@@ -111,6 +116,10 @@ export const zh = {
   'error.unavailable': '共享设置尚未就绪。',
   'error.conflict': '设置已被其他会话修改，请重试。',
   'error.failed': '保存失败，请重试。',
+  stop: '停止', 'menu.more': '更多操作', 'zoom.label': '缩放', 'zoom.out': '缩小', 'zoom.in': '放大', 'zoom.reset': '重置',
+  'layout.mobileOn': '移动版布局：已开启', 'layout.mobileOff': '移动版布局：已关闭', 'popup.message': '页面请求打开弹窗：{url}', 'popup.openHere': '在内置浏览器打开', 'popup.openExternal': '外部打开',
+  'popup.dismiss': '关闭提示', 'find.placeholder': '在页面中查找', 'find.count': '{active}/{matches}', 'find.previous': '上一个', 'find.next': '下一个', 'find.close': '关闭查找',
+
 
 } satisfies Record<string, string>
 
@@ -136,6 +145,11 @@ export const en = {
   'password.save': 'Save password',
   'password.notNow': 'Not now',
   'password.saveFailed': 'Saving failed; try again',
+  'password.updatePrompt': 'Update the saved password for “{username}” on {origin}?',
+  'password.update': 'Update password',
+  'otpauth.offerPrompt': 'Attach two-factor codes to the saved login for {origin}?',
+  'otpauth.attach': 'Attach 2FA',
+  'otpauth.failed': 'Attaching failed; try again',
   'takeover.waiting': 'AI is waiting for you: {reason}',
   'takeover.done': 'Confirm completion',
   'takeover.skip': 'Skip',
@@ -227,6 +241,10 @@ export const en = {
   'error.unavailable': 'Shared settings are not ready.',
   'error.conflict': 'Another session changed these settings; try again.',
   'error.failed': 'Saving failed; try again.',
+  stop: 'Stop', 'menu.more': 'More actions', 'zoom.label': 'Zoom', 'zoom.out': 'Zoom out', 'zoom.in': 'Zoom in', 'zoom.reset': 'Reset',
+  'layout.mobileOn': 'Mobile layout: on', 'layout.mobileOff': 'Mobile layout: off', 'popup.message': 'The page requested a popup: {url}', 'popup.openHere': 'Open in built-in browser', 'popup.openExternal': 'Open externally',
+  'popup.dismiss': 'Dismiss popup notice', 'find.placeholder': 'Find in page', 'find.count': '{active}/{matches}', 'find.previous': 'Previous match', 'find.next': 'Next match', 'find.close': 'Close find bar',
+
 
 } satisfies Record<SidebarBrowserKey, string>
 
@@ -260,6 +278,11 @@ export const ja = {
   'password.save': 'パスワードを保存',
   'password.notNow': '後で',
   'password.saveFailed': '保存に失敗しました。再試行してください',
+  'password.updatePrompt': '{origin} の「{username}」の保存済みパスワードを更新しますか？',
+  'password.update': 'パスワードを更新',
+  'otpauth.offerPrompt': '{origin} の保存済みログインに二要素認証コードを追加しますか？',
+  'otpauth.attach': '2FA を追加',
+  'otpauth.failed': '追加に失敗しました。再試行してください',
   'sandbox.disable': 'サンドボックス制限を無効化',
   'sandbox.enable': 'サンドボックス制限を復元',
   'sandbox.warning': 'サンドボックス制限が無効です。ページはトップレベルのアプリを遷移し、ダウンロード、モーダルダイアログ、入力ロックを使用できます。',
@@ -347,6 +370,10 @@ export const ja = {
   'error.unavailable': '共有設定の準備ができていません。',
   'error.conflict': '別のセッションが設定を変更しました。再試行してください。',
   'error.failed': '保存に失敗しました。再試行してください。',
+  stop: 'Stop', 'menu.more': 'More actions', 'zoom.label': 'Zoom', 'zoom.out': 'Zoom out', 'zoom.in': 'Zoom in', 'zoom.reset': 'Reset',
+  'layout.mobileOn': 'Mobile layout: on', 'layout.mobileOff': 'Mobile layout: off', 'popup.message': 'The page requested a popup: {url}', 'popup.openHere': 'Open in built-in browser', 'popup.openExternal': 'Open externally',
+  'popup.dismiss': 'Dismiss popup notice', 'find.placeholder': 'Find in page', 'find.count': '{active}/{matches}', 'find.previous': 'Previous match', 'find.next': 'Next match', 'find.close': 'Close find bar',
+
 
 } satisfies Record<keyof typeof en, string>
 
@@ -373,6 +400,11 @@ export const es = {
   'password.save': 'Guardar contraseña',
   'password.notNow': 'Ahora no',
   'password.saveFailed': 'No se pudo guardar; inténtalo de nuevo',
+  'password.updatePrompt': '¿Actualizar la contraseña guardada de «{username}» en {origin}?',
+  'password.update': 'Actualizar contraseña',
+  'otpauth.offerPrompt': '¿Añadir códigos de doble factor al inicio de sesión guardado de {origin}?',
+  'otpauth.attach': 'Añadir 2FA',
+  'otpauth.failed': 'No se pudo añadir; inténtalo de nuevo',
   'sandbox.disable': 'Deshabilitar restricciones de zona de pruebas',
   'sandbox.enable': 'Restaurar restricciones de zona de pruebas',
   'sandbox.warning': 'Las restricciones de la zona de pruebas están deshabilitadas; la página puede navegar por la aplicación de nivel superior y usar descargas, cuadros de diálogo modales y bloqueos de entrada.',
@@ -460,6 +492,10 @@ export const es = {
   'error.unavailable': 'La configuración compartida no está lista.',
   'error.conflict': 'Otra sesión cambió la configuración; inténtelo de nuevo.',
   'error.failed': 'No se pudo guardar; inténtelo de nuevo.',
+  stop: 'Stop', 'menu.more': 'More actions', 'zoom.label': 'Zoom', 'zoom.out': 'Zoom out', 'zoom.in': 'Zoom in', 'zoom.reset': 'Reset',
+  'layout.mobileOn': 'Mobile layout: on', 'layout.mobileOff': 'Mobile layout: off', 'popup.message': 'The page requested a popup: {url}', 'popup.openHere': 'Open in built-in browser', 'popup.openExternal': 'Open externally',
+  'popup.dismiss': 'Dismiss popup notice', 'find.placeholder': 'Find in page', 'find.count': '{active}/{matches}', 'find.previous': 'Previous match', 'find.next': 'Next match', 'find.close': 'Close find bar',
+
 
 } satisfies Record<keyof typeof en, string>
 
@@ -486,6 +522,11 @@ export const fr = {
   'password.save': 'Enregistrer le mot de passe',
   'password.notNow': 'Pas maintenant',
   'password.saveFailed': 'Échec de l’enregistrement ; réessayez',
+  'password.updatePrompt': 'Mettre à jour le mot de passe enregistré de « {username} » sur {origin} ?',
+  'password.update': 'Mettre à jour',
+  'otpauth.offerPrompt': 'Associer les codes à deux facteurs à la connexion enregistrée pour {origin} ?',
+  'otpauth.attach': 'Associer 2FA',
+  'otpauth.failed': 'Échec de l’association ; réessayez',
   'sandbox.disable': 'Désactiver les restrictions du bac à sable',
   'sandbox.enable': 'Restaurer les restrictions du bac à sable',
   'sandbox.warning': "Les restrictions du bac à sable sont désactivées ; la page peut naviguer dans l'application de niveau supérieur et utiliser les téléchargements, les boîtes de dialogue modales et les verrous de saisie.",
@@ -573,6 +614,10 @@ export const fr = {
   'error.unavailable': 'Les paramètres partagés ne sont pas prêts.',
   'error.conflict': 'Une autre session a modifié ces paramètres ; réessayez.',
   'error.failed': 'L\'enregistrement a échoué ; réessayez.',
+  stop: 'Stop', 'menu.more': 'More actions', 'zoom.label': 'Zoom', 'zoom.out': 'Zoom out', 'zoom.in': 'Zoom in', 'zoom.reset': 'Reset',
+  'layout.mobileOn': 'Mobile layout: on', 'layout.mobileOff': 'Mobile layout: off', 'popup.message': 'The page requested a popup: {url}', 'popup.openHere': 'Open in built-in browser', 'popup.openExternal': 'Open externally',
+  'popup.dismiss': 'Dismiss popup notice', 'find.placeholder': 'Find in page', 'find.count': '{active}/{matches}', 'find.previous': 'Previous match', 'find.next': 'Next match', 'find.close': 'Close find bar',
+
 
 } satisfies Record<keyof typeof en, string>
 
@@ -686,6 +731,10 @@ export const de = {
   'error.unavailable': 'Gemeinsame Einstellungen sind nicht bereit.',
   'error.conflict': 'Eine andere Sitzung hat diese Einstellungen geändert; versuchen Sie es erneut.',
   'error.failed': 'Speichern fehlgeschlagen; versuchen Sie es erneut.',
+  stop: 'Stop', 'menu.more': 'More actions', 'zoom.label': 'Zoom', 'zoom.out': 'Zoom out', 'zoom.in': 'Zoom in', 'zoom.reset': 'Reset',
+  'layout.mobileOn': 'Mobile layout: on', 'layout.mobileOff': 'Mobile layout: off', 'popup.message': 'The page requested a popup: {url}', 'popup.openHere': 'Open in built-in browser', 'popup.openExternal': 'Open externally',
+  'popup.dismiss': 'Dismiss popup notice', 'find.placeholder': 'Find in page', 'find.count': '{active}/{matches}', 'find.previous': 'Previous match', 'find.next': 'Next match', 'find.close': 'Close find bar',
+
 
 } satisfies Record<keyof typeof en, string>
 
@@ -799,6 +848,10 @@ export const ru = {
   'error.unavailable': 'Общие настройки не готовы.',
   'error.conflict': 'Другой сеанс изменил настройки; повторите попытку.',
   'error.failed': 'Не удалось сохранить; повторите попытку.',
+  stop: 'Stop', 'menu.more': 'More actions', 'zoom.label': 'Zoom', 'zoom.out': 'Zoom out', 'zoom.in': 'Zoom in', 'zoom.reset': 'Reset',
+  'layout.mobileOn': 'Mobile layout: on', 'layout.mobileOff': 'Mobile layout: off', 'popup.message': 'The page requested a popup: {url}', 'popup.openHere': 'Open in built-in browser', 'popup.openExternal': 'Open externally',
+  'popup.dismiss': 'Dismiss popup notice', 'find.placeholder': 'Find in page', 'find.count': '{active}/{matches}', 'find.previous': 'Previous match', 'find.next': 'Next match', 'find.close': 'Close find bar',
+
 
 } satisfies Record<keyof typeof en, string>
 
@@ -912,5 +965,9 @@ export const pt = {
   'error.unavailable': 'As configurações compartilhadas não estão prontas.',
   'error.conflict': 'Outra sessão alterou estas configurações; tente novamente.',
   'error.failed': 'Falha ao salvar; tente novamente.',
+  stop: 'Stop', 'menu.more': 'More actions', 'zoom.label': 'Zoom', 'zoom.out': 'Zoom out', 'zoom.in': 'Zoom in', 'zoom.reset': 'Reset',
+  'layout.mobileOn': 'Mobile layout: on', 'layout.mobileOff': 'Mobile layout: off', 'popup.message': 'The page requested a popup: {url}', 'popup.openHere': 'Open in built-in browser', 'popup.openExternal': 'Open externally',
+  'popup.dismiss': 'Dismiss popup notice', 'find.placeholder': 'Find in page', 'find.count': '{active}/{matches}', 'find.previous': 'Previous match', 'find.next': 'Next match', 'find.close': 'Close find bar',
+
 
 } satisfies Record<keyof typeof en, string>

@@ -13,11 +13,12 @@ import { resolveTabHandle, scopedTabs, sessionWireId, tabWireId } from '../brows
 import { ELEMENT_ITEM_SCHEMA, projectElement } from './element-fields.ts'
 import { readSurface, enforceSurface, assertSurfaceCanHost, assertAllowed, agentOf, taskKey, rememberSession, ensureSession, panelBound, webPanelManualNavigationAvailable, executionSnapshotFor, type ToolScope, type ToolDefinition } from './state.ts'
 import { escalateHumanChallenge } from './challenge-escalation.ts'
-import { formatSnapshot } from './tools-observation.ts'
+import { formatSnapshot } from './observation-format.ts'
 import { blockRetryDelayMs } from '../browser/anti-bot.ts'
 import { referenceOwnerKey } from '../reference-owner.ts'
 import { effectProperties, effectText, mutationReceipt, receiptUrl, pageFingerprint } from './probe-client.ts'
 import { interactionEffect } from './interaction-effect.ts'
+import { rememberObservationRefs } from './refs.ts'
 
 /** Sleep, cut short by the call's cancellation. */
 
@@ -157,7 +158,7 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
 
   tools.push(defineTool({
     name: 'dsh_browser_open',
-    description: 'Open a URL on the active browser surface (default: panel) and return a live snapshot. presentation:"visible" (default) when the user should watch, "background" for silent scraping/automation. On a Web iframe host without CDP, returns carrier "web-panel-manual" for manual navigation; automation tools then refuse explicitly. Bare DSH roots (http://127.0.0.1:<port>/) are refused; use the authenticated `dsh web` URL. On blocked pages (403/bot wall), follow any CHALLENGE banner or try the site\'s JSON/API, sitemap, search, or archives before reporting a blocker.',
+    description: 'Open a URL on the active browser surface (default: panel) and return a live snapshot. presentation:"visible" (default) when the user should watch, "background" for silent scraping/automation. On a Web sidebar host, controls the sidebar through the proxied guest automation channel; it is not CDP and input is synthetic DOM input. Legacy manual-only hosts return carrier "web-panel-manual" and automation refuses explicitly. Bare DSH roots (http://127.0.0.1:<port>/) are refused; use the authenticated `dsh web` URL. On blocked pages (403/bot wall), follow any CHALLENGE banner or try the site\'s JSON/API, sitemap, search, or archives before reporting a blocker.',
     parameters: {
       url: { type: 'string', required: true, description: 'The URL to open (HTTP/HTTPS).' },
       newTab: { type: 'boolean', description: 'Open in a new tab instead of the active one.' },
@@ -189,7 +190,7 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
       // `coords` parameter, so coordinates stay off here (dsh_browser_snapshot owns
       // that switch for callers that actually target pixels).
       render: (_args, value) => [{ type: 'text', text: value.carrier === 'web-panel-manual'
-        ? `Opened ${String(value.url)} in the Web sidebar in manual-navigation mode. Live snapshots and automation are unavailable on this carrier; use surface: "builtin" or a CDP-backed Chrome/Edge/Desktop sidebar for automation.`
+        ? `Opened ${String(value.url)} in the Web sidebar in manual-navigation mode. This legacy manual carrier cannot automate; use a current Web sidebar build, surface: "builtin", or a CDP-backed Chrome/Edge/Desktop sidebar.`
         : formatSnapshot(value, {}) }],
     },
     timeoutMs,
@@ -227,9 +228,8 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
             assertSurfaceCanHost(surface, args.url)
             exec.signal?.throwIfAborted()
             if (webPanelManualNavigationAvailable()) {
-              // The Web iframe is a manual-navigation carrier: it can display the proxied page,
-              // but it has no CDP session. Record that state instead of pretending the open failed
-              // or silently starting another browser.
+              // A legacy/manual Web iframe can display the proxied page but has no automation
+              // session. Record that state instead of pretending the open failed or starting another browser.
               const hosts = panelHostsForOwner(referenceOwnerKey(key))
               let admitted = await guestTargetAllowed(target)
               for (const host of hosts) {
@@ -259,6 +259,8 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
           const snapshot = await browser.snapshot(session, exec.signal)
           exec.signal?.throwIfAborted()
           rememberSession(browser, state, key, agentOf(exec), session, args.url)
+          const epoch = browser.pageEpoch === undefined ? undefined : await browser.pageEpoch(session, exec.signal).catch(() => undefined)
+          rememberObservationRefs(state, key, session, snapshot.url, 'snapshot', snapshot.elements, epoch, undefined, snapshot.mutationGeneration)
           return {
             ...snapshot.title !== undefined ? { title: snapshot.title } : {},
             elements: snapshot.elements.map(el => projectElement(el)),
@@ -347,6 +349,8 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
         snapshot = await browser.snapshot(session, exec.signal)
       }
       await escalateHumanChallenge(browser, state, key, snapshot.challenge)
+      const epoch = browser.pageEpoch === undefined ? undefined : await browser.pageEpoch(session, exec.signal).catch(() => undefined)
+      rememberObservationRefs(state, key, session, snapshot.url, 'snapshot', snapshot.elements, epoch, undefined, snapshot.mutationGeneration)
       return {
         carrier: String((globalThis as unknown as Record<string, unknown>).__dshBrowserCarrier ?? 'bundled'),
         ...snapshot.title !== undefined ? { title: snapshot.title } : {},
@@ -428,63 +432,46 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
   }))
 
   tools.push(defineTool({
-    name: 'dsh_browser_back',
-    description: 'Go back one step in the current browser page history. A no-op when there is no previous entry.',
-    parameters: {},
+    name: 'dsh_browser_navigate',
+    description: 'Move within the current browser page: action "back" goes one step back in history (a no-op without a previous entry), "forward" goes one step forward, and "refresh" reloads the page like the browser refresh button.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['back', 'forward', 'refresh'], description: 'The navigation action to perform.' },
+    },
     output: {
-      schema: { type: 'object', additionalProperties: false, properties: { back: { type: 'boolean', required: true }, ...effectProperties } },
-      render: (_args, value) => [{ type: 'text', text: `${value.back ? 'Went back.' : 'Failed.'}${effectText(value)}` }],
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          back: { type: 'boolean' },
+          forward: { type: 'boolean' },
+          refreshed: { type: 'boolean' },
+          ...effectProperties,
+        },
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: `${value.back === true ? 'Went back.' : value.forward === true ? 'Went forward.' : value.refreshed === true ? 'Page reloaded.' : 'Failed.'}${effectText(value)}`,
+      }],
     },
     timeoutMs,
     isConcurrencySafe: () => false, // mutates page state; exclusive within a task
-    async execute(_args, exec) {
-      assertAllowed(state, 'dsh_browser_back', taskKey(exec))
+    async execute(args, exec) {
+      if (args.action !== 'back' && args.action !== 'forward' && args.action !== 'refresh') {
+        throw new Error(`dsh_browser_navigate action must be "back", "forward", or "refresh", got ${JSON.stringify(args.action)}`)
+      }
+      assertAllowed(state, 'dsh_browser_navigate', taskKey(exec), `dsh_browser_${args.action}`)
       const browser = ctx.get('browser')
       if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
       const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
       const before = await pageFingerprint(browser, session)
-      await browser.back(session, exec.signal)
-      return { back: true, ...await interactionEffect(browser, state, exec, session, before, { action: 'back', target: 'history' }, exec.signal) }
-    },
-  }))
-
-  tools.push(defineTool({
-    name: 'dsh_browser_forward',
-    description: 'Go forward one step in the current browser page history. A no-op when there is no next entry.',
-    parameters: {},
-    output: {
-      schema: { type: 'object', additionalProperties: false, properties: { forward: { type: 'boolean', required: true }, ...effectProperties } },
-      render: (_args, value) => [{ type: 'text', text: `${value.forward ? 'Went forward.' : 'Failed.'}${effectText(value)}` }],
-    },
-    timeoutMs,
-    isConcurrencySafe: () => false, // mutates page state; exclusive within a task
-    async execute(_args, exec) {
-      assertAllowed(state, 'dsh_browser_forward', taskKey(exec))
-      const browser = ctx.get('browser')
-      if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
-      const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-      const before = await pageFingerprint(browser, session)
-      await browser.forward(session, exec.signal)
-      return { forward: true, ...await interactionEffect(browser, state, exec, session, before, { action: 'forward', target: 'history' }, exec.signal) }
-    },
-  }))
-
-  tools.push(defineTool({
-    name: 'dsh_browser_refresh',
-    description: 'Reload the current page (like a browser\'s refresh button). Use after a page got stuck, to apply script changes, or to re-fetch a page.',
-    parameters: {},
-    output: {
-      schema: { type: 'object', additionalProperties: false, properties: { refreshed: { type: 'boolean', required: true }, ...effectProperties } },
-      render: (_args, value) => [{ type: 'text', text: `${value.refreshed ? 'Page reloaded.' : 'Failed.'}${effectText(value)}` }],
-    },
-    timeoutMs,
-    isConcurrencySafe: () => false, // reloads the page; exclusive within a task
-    async execute(_args, exec) {
-      assertAllowed(state, 'dsh_browser_refresh', taskKey(exec))
-      const browser = ctx.get('browser')
-      if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
-      const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-      const before = await pageFingerprint(browser, session)
+      if (args.action === 'back') {
+        await browser.back(session, exec.signal)
+        return { back: true, ...await interactionEffect(browser, state, exec, session, before, { action: 'back', target: 'history' }, exec.signal) }
+      }
+      if (args.action === 'forward') {
+        await browser.forward(session, exec.signal)
+        return { forward: true, ...await interactionEffect(browser, state, exec, session, before, { action: 'forward', target: 'history' }, exec.signal) }
+      }
       await browser.reload(session, exec.signal)
       return { refreshed: true, ...await interactionEffect(browser, state, exec, session, before, { action: 'refresh', target: 'page' }, exec.signal) }
     },
@@ -492,9 +479,12 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
 
   if (config.tabTools !== false) {
     tools.push(defineTool({
-      name: 'dsh_browser_list_tabs',
-      description: 'List the browser session\'s tabs with their URLs and which is active.',
-      parameters: {},
+      name: 'dsh_browser_tabs',
+      description: 'List, switch, or close this browser session\'s tabs. action "list" returns tab ids, URLs and the active tab; "switch" activates tabId; "close" closes tabId (closing the active tab activates the next). tabId is required for switch and close; pass the complete id returned by list.',
+      parameters: {
+        action: { type: 'string', required: true, enum: ['list', 'switch', 'close'], description: 'The tab operation to perform.' },
+        tabId: { type: 'string', description: 'The complete tab id returned by action "list" (required for switch and close).' },
+      },
       output: {
         schema: {
           type: 'object',
@@ -502,7 +492,6 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
           properties: {
             tabs: {
               type: 'array',
-              required: true,
               items: {
                 type: 'object',
                 additionalProperties: false,
@@ -513,88 +502,52 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
                 },
               },
             },
+            switched: { type: 'boolean' },
+            closed: { type: 'boolean' },
+            ...effectProperties,
+            // `list` is a pure observation and has no mutation receipt; switch/close do.
+            ok: { type: 'boolean' },
           },
         },
-        render: (_args, value) => [{
+        render: (args, value) => [{
           type: 'text',
-          text: (value.tabs as { id: string; url: string; active: boolean }[])
-            .map(t => `${t.active ? '*' : ' '} ${t.id} ${t.url}`).join('\n'),
+          text: args.action === 'list'
+            ? ((value.tabs as { id: string; url: string; active: boolean }[] | undefined) ?? [])
+              .map(t => `${t.active ? '*' : ' '} ${t.id} ${t.url}`).join('\n')
+            : args.action === 'switch'
+            ? value.switched ? 'Switched.' : 'Tab not found.'
+            : value.closed ? 'Closed.' : 'Tab not found.',
         }],
       },
       timeoutMs,
-      isConcurrencySafe: () => true,
-      async execute(_args, exec) {
-        const browser = ctx.get('browser')
-        if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
-        const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-        const tabs = await browser.listTabs(session)
-        return { tabs: scopedTabs(state.authority.handle(taskKey(exec), session), tabs).map(t => ({ id: t.id, url: t.url, active: t.active })) }
-      },
-    }))
-
-    tools.push(defineTool({
-      name: 'dsh_browser_switch_tab',
-      description: 'Switch the browser session to a tab by id (from dsh_browser_list_tabs).',
-      parameters: {
-        tabId: { type: 'string', required: true, description: 'The tab id to switch to.' },
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { switched: { type: 'boolean', required: true }, ...effectProperties } },
-        render: (_args, value) => [{ type: 'text', text: value.switched ? 'Switched.' : 'Tab not found.' }],
-      },
-      timeoutMs,
-      isConcurrencySafe: () => false, // mutates the active tab; exclusive within a task
+      isConcurrencySafe: args => args.action === 'list',
       async execute(args, exec) {
-        assertAllowed(state, 'dsh_browser_switch_tab', taskKey(exec))
+        if (args.action !== 'list' && args.action !== 'switch' && args.action !== 'close') {
+          throw new Error(`dsh_browser_tabs action must be "list", "switch", or "close", got ${JSON.stringify(args.action)}`)
+        }
+        const tabId = args.action === 'list' ? undefined : (() => {
+          if (typeof args.tabId !== 'string' || args.tabId === '') throw new Error(`dsh_browser_tabs: action "${args.action}" requires tabId`)
+          return args.tabId
+        })()
+        // Listing is observation and remains exempt from action allow-lists. The mutating
+        // operations carry their old tool names as compatibility aliases so existing
+        // allow-lists keep the same meaning across this consolidation.
+        if (args.action !== 'list') assertAllowed(state, 'dsh_browser_tabs', taskKey(exec), `dsh_browser_${args.action}_tab`)
         const browser = ctx.get('browser')
         if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
         const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-        const handle = resolveTabHandle(state.authority.handle(taskKey(exec), session), args.tabId)
-        await browser.switchTab(session, tabWireId(handle))
-        return { switched: true, ...mutationReceipt('switch_tab', { tabId: args.tabId }) }
-      },
-    }))
-
-    tools.push(defineTool({
-      name: 'dsh_browser_close_tab',
-      description: 'Close a browser tab by id. Closing the active tab activates the next.',
-      parameters: {
-        tabId: { type: 'string', required: true, description: 'The tab id to close.' },
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { closed: { type: 'boolean', required: true }, ...effectProperties } },
-        render: (_args, value) => [{ type: 'text', text: value.closed ? 'Closed.' : 'Tab not found.' }],
-      },
-      timeoutMs,
-      isConcurrencySafe: () => false, // mutates the tab list; exclusive within a task
-      async execute(args, exec) {
-        assertAllowed(state, 'dsh_browser_close_tab', taskKey(exec))
-        const browser = ctx.get('browser')
-        if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
-        const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-        const handle = resolveTabHandle(state.authority.handle(taskKey(exec), session), args.tabId)
+        if (args.action === 'list') {
+          const tabs = await browser.listTabs(session)
+          return { tabs: scopedTabs(state.authority.handle(taskKey(exec), session), tabs).map(t => ({ id: t.id, url: t.url, active: t.active })) }
+        }
+        const requiredTabId = tabId as string
+        const handle = resolveTabHandle(state.authority.handle(taskKey(exec), session), requiredTabId)
+        if (args.action === 'switch') {
+          await browser.switchTab(session, tabWireId(handle))
+          return { switched: true, ...mutationReceipt('switch_tab', { tabId: requiredTabId }) }
+        }
         await browser.closeTab(session, tabWireId(handle))
-        return { closed: true, ...mutationReceipt('close_tab', { tabId: args.tabId }) }
-      },
-    }))
-
-    tools.push(defineTool({
-      name: 'dsh_browser_reset',
-      description: 'Close every tab in this browser session and start fresh with one blank tab.',
-      parameters: {},
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { reset: { type: 'boolean', required: true }, ...effectProperties } },
-        render: (_args, value) => [{ type: 'text', text: value.reset ? 'Browser reset.' : 'Failed.' }],
-      },
-      timeoutMs,
-      isConcurrencySafe: () => false, // closes every tab; exclusive within a task
-      async execute(_args, exec) {
-        assertAllowed(state, 'dsh_browser_reset', taskKey(exec))
-        const browser = ctx.get('browser')
-        if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
-        const session = await ensureSession(browser, state, taskKey(exec), agentOf(exec))
-        await browser.reset(session)
-        return { reset: true, ...mutationReceipt('reset', 'browser') }
+        return { closed: true, ...mutationReceipt('close_tab', { tabId: requiredTabId }) }
       },
     }))
   }
@@ -840,26 +793,43 @@ export function navigationTools(scope: ToolScope): ToolDefinition[] {
   }))
 
   tools.push(defineTool({
-    name: 'dsh_browser_reset_session',
-    description: 'Reset THIS task\'s browser session: close it entirely so the next dsh_browser_* call starts a fresh session with one blank tab. Other tasks\' sessions are untouched. Use when a session is in a bad state or you want a clean slate.',
-    parameters: {},
+    name: 'dsh_browser_reset',
+    description: 'Reset the browser. scope "tabs" (default) closes every tab in this browser session and starts fresh with one blank tab; scope "session" closes THIS task\'s browser session entirely so the next dsh_browser_* call starts a fresh session with one blank tab, leaving other tasks\' sessions untouched. Use scope "session" when a session is in a bad state or you want a clean slate.',
+    parameters: {
+      scope: { type: 'string', enum: ['tabs', 'session'], description: '"tabs" (default): close all tabs and open one blank tab. "session": close and rebuild this task\'s whole browser session.' },
+    },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: { reset: { type: 'boolean', required: true }, ...effectProperties } },
-      render: (_args, value) => [{ type: 'text', text: value.reset ? 'This task\'s browser session was closed; the next call starts fresh.' : 'Failed.' }],
+      render: (args, value) => [{ type: 'text', text: value.reset ? (args.scope === 'session' ? 'This task\'s browser session was closed; the next call starts fresh.' : 'Browser reset.') : 'Failed.' }],
     },
     timeoutMs,
-    isConcurrencySafe: () => false, // closes the whole session; exclusive within a task
-    async execute(_args, exec) {
-      assertAllowed(state, 'dsh_browser_reset_session', taskKey(exec))
+    isConcurrencySafe: () => false, // closes tabs or the whole session; exclusive within a task
+    async execute(args, exec) {
+      // The enum schema is documentation for the model, not a guarantee: the code tool's
+      // dispatcher bypasses parameter validation, so an invalid scope must be rejected here
+      // rather than silently close every tab.
+      if (args.scope !== undefined && args.scope !== 'tabs' && args.scope !== 'session') {
+        throw new Error(`dsh_browser_reset scope must be "tabs" or "session", got ${JSON.stringify(args.scope)}`)
+      }
+      const scope = args.scope === 'session' ? 'session' : 'tabs'
+      if (scope === 'tabs' && config.tabTools === false) {
+        throw new Error('browser tab tools are disabled in this configuration; use scope "session" to rebuild this task\'s browser session instead')
+      }
+      assertAllowed(state, 'dsh_browser_reset', taskKey(exec), scope === 'session' ? 'dsh_browser_reset_session' : undefined)
       const browser = ctx.get('browser')
       if (browser === undefined) throw new Error('tool-browser: browser service unavailable')
       const key = taskKey(exec)
-      await state.pendingPanelOpens.get(key)
-      // An explicit reset closes the session entirely — pages included, whatever the session-end
-      // keep-pages setting says. The mapping is detached before the close, so the next call opens a
-      // fresh session even if the provider close throws (the session is half-closed).
-      await state.authority.release(browser, key, 'reset', { releasePages: true })
-      return { reset: true, ...mutationReceipt('reset_session', 'session') }
+      if (scope === 'session') {
+        await state.pendingPanelOpens.get(key)
+        // An explicit reset closes the session entirely — pages included, whatever the session-end
+        // keep-pages setting says. The mapping is detached before the close, so the next call opens a
+        // fresh session even if the provider close throws (the session is half-closed).
+        await state.authority.release(browser, key, 'reset', { releasePages: true })
+        return { reset: true, ...mutationReceipt('reset_session', 'session') }
+      }
+      const session = await ensureSession(browser, state, key, agentOf(exec))
+      await browser.reset(session)
+      return { reset: true, ...mutationReceipt('reset', 'browser') }
     },
   }))
 

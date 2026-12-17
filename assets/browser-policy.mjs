@@ -3,6 +3,7 @@ export const LOOPBACK_IPV4 = '127.0.0.1'
 export const URL_PARSE_BASE = 'http://localhost'
 export const SETTINGS_ROUTE = '/dsh-builtin-browser/settings'
 export const CREDENTIALS_ROUTE = '/dsh-builtin-browser/credentials'
+export const AUTOFILL_PROFILE_ROUTE = '/dsh-builtin-browser/autofill-profile'
 export const COOKIE_STATUS_ROUTE = '/dsh-builtin-browser/cookie-status'
 export const EXTENSION_INSTALL_ROUTE = '/dsh-builtin-browser/extension/install'
 export const DEFAULT_OPERATION_TIMEOUT_MS = 30_000
@@ -56,6 +57,7 @@ export const BRIDGE_STATUS_ROUTE = '/dsh-builtin-browser/bridge-status'
 export const GUEST_ROUTE = '/dsh-builtin-browser/browser-view/isolated-guest'
 /** Same-origin route the trusted app document uses to renew or revoke its guest capability. */
 export const GUEST_ACCESS_ROUTE = '/dsh-builtin-browser/browser-view/guest-access'
+export const GUEST_DOCUMENT_ROUTE = '/dsh-builtin-browser/browser-view/guest-document'
 /** Unauthenticated revocation route: possessing a bearer capability is enough to drop it. */
 export const GUEST_ACCESS_REVOKE_ROUTE = '/dsh-builtin-browser/browser-view/guest-access/revoke'
 /** Query parameter carrying the guest proxy capability minted into the owning app document. */
@@ -72,6 +74,7 @@ export const HOST_PATCH_ROUTE = '/dsh-builtin-browser/host-patch-maintenance'
 export const AUTOMATIC_MAINTENANCE_ROUTE = '/dsh-builtin-browser/bridge-maintenance'
 export const TAKEOVER_ROUTE = '/dsh-builtin-browser/browser/takeover'
 export const WEB_SOURCE_ROUTE = '/dsh-builtin-browser/reference/source'
+export const WEB_PANEL_AUTOMATION_ROUTE = '/dsh-builtin-browser/browser/web-panel-automation'
 // The Web guest must stay an opaque origin. DSH 0.2.3's Host fence rejects its `Origin: null`
 // and cross-site fetch metadata, so the plugin admits only credentialed guest-proxy requests through
 // the host's `webserver/request` hook instead of giving browsed pages this application's origin.
