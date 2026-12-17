@@ -1,0 +1,35 @@
+{
+  "schema": "dsh.browser.release-evidence/v1",
+  "generatedAt": "2026-12-17T04:48:24.447Z",
+  "package": {
+    "name": "dsh-builtin-browser",
+    "version": "1.3.0"
+  },
+  "tarball": {
+    "path": "/home/teny/workspace/dsh-browser-fork/dsh-builtin-browser-1.3.0.tgz",
+    "bytes": 4763960,
+    "sha256": "613aa319bdbebed8b7fd9cd7ea4d0063d5664211e095a6e6bec0b0ae1fe1dc4f",
+    "npmIntegrity": "sha512-ZyHEcuDZ/K6jmOof9CAzZgKQ3qQH5kkAuBitFWW2T8XrQZ6/m9fWK4qjKGDF3kp/AgwySYP/VhmMnHv4lEdk2g==",
+    "npmShasum": "92d29faa5f2c2b728801f6fa72094c687db315f3",
+    "fileCount": 818
+  },
+  "toolchain": {
+    "node": "v24.23.0",
+    "platform": "linux",
+    "arch": "x64"
+  },
+  "dependencies": {
+    "dependencies": {
+      "katex": "0.16.25"
+    },
+    "peerDependencies": {
+      "@deepseek-ai/cordis": ">=0.2.2-rc.3 <0.3.0",
+      "@deepseek-ai/dsh-error": ">=0.2.2-rc.3 <0.3.0",
+      "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.3.0",
+      "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.3 <0.3.0",
+      "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.3.0",
+      "@deepseek-ai/schemastery": ">=0.2.2-rc.3 <0.3.0"
+    },
+    "optionalDependencies": {}
+  }
+}
